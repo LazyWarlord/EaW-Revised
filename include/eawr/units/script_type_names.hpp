@@ -24,7 +24,8 @@ namespace eawr::units {
 // (Thrawn's Revenge's MultiLayer: Find_Object_Type(heights[GameRandom(...)])) still has its names seen. The loader keeps
 // only the candidates the catalog declares as game object types. The game's own compiled scripts are scanned through their listing
 // (eawr/script/script_text.hpp). `.lc` files are only counted. With a campaign catalog, a dynamic spawner also sees
-// declared squadrons named in other tactical modules, including variants formed with the spawner's own suffix strings.
+// declared squadrons named in other tactical modules, including variants formed with the spawner's own suffix strings,
+// and individual ships keyed by name in nested station loadouts (CSQ-04).
 struct ScriptTypeNames final {
     std::vector<std::string> names;
     // #9138: upper-cased, sorted and unique, without the entries of `names`.

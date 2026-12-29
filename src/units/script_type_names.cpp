@@ -90,11 +90,29 @@ bool concatenated(const std::string_view text, const std::size_t begin, const st
     return after + 1 < text.size() && text[after] == '.' && text[after + 1] == '.';
 }
 
-// CSQ-01: a carrier can pick its wing from a separate data module and append a size suffix before looking it up.
-// Limit that cross-module search to declared squadrons and suffixes present in a dynamic spawning chunk.
-struct SquadronLookups {
+// CSQ-04: a station's ship name keys a table of loadouts, one nested table per selector.
+// Recognise ['type'] = { selector = { ... without treating ordinary ship references as spawn requests.
+bool loadout_key(const std::string_view text, std::size_t begin, std::size_t end) {
+    while (begin && space(text[begin - 1])) --begin;
+    if (!begin || text[begin - 1] != '[') return false;
+    const auto take = [&](const char c) {
+        end = skip_space(text, end);
+        if (end == text.size() || text[end] != c) return false;
+        ++end;
+        return true;
+    };
+    if (!take(']') || !take('=') || !take('{')) return false;
+    end = skip_space(text, end);
+    if (end == text.size() || !identifier_start(text[end])) return false;
+    while (end < text.size() && identifier_part(text[end])) ++end;
+    return take('=') && take('{');
+}
+
+// CSQ-01/04: a carrier can pick its wing from a separate data module and append a size suffix before looking it up.
+// Only squadrons use suffixes. Individual ships require a loadout key.
+struct LoadoutLookups {
     bool enabled{};
-    std::vector<std::string> literals, suffixes;
+    std::vector<std::string> literals, suffixes, ship_keys;
 
     void finalize() {
         const auto dedup = [](std::vector<std::string>& items) {
@@ -103,13 +121,15 @@ struct SquadronLookups {
         };
         dedup(literals);
         dedup(suffixes);
+        dedup(ship_keys);
     }
 
     static bool has(const std::vector<std::string>& sorted, const std::string_view value) {
         return std::binary_search(sorted.begin(), sorted.end(), value);
     }
 
-    bool matches(const std::string_view name) const {
+    bool matches(const std::string_view name, const bool squadron) const {
+        if (!squadron) return has(ship_keys, name);
         if (has(literals, name)) return true;
         if (suffixes.empty()) return false;
         for (auto i = name.find('_', 1); i != std::string_view::npos; i = name.find('_', i + 1))
@@ -118,7 +138,7 @@ struct SquadronLookups {
     }
 };
 
-void scan_chunk(const std::string_view text, ScriptTypeNames& out, SquadronLookups* wings) {
+void scan_chunk(const std::string_view text, ScriptTypeNames& out, LoadoutLookups* wings) {
     std::size_t index = 0;
     // #9138: the chunk's short string literals that could be a type name, and whether the chunk looks a type up by a name it
     // builds or picks at run time (or spawns one): then those literals are candidate names.
@@ -135,7 +155,10 @@ void scan_chunk(const std::string_view text, ScriptTypeNames& out, SquadronLooku
         }
         if (c == '"' || c == '\'') {
             const auto literal = quoted(text, index);
-            if (!literal.escaped && valid_name(literal.body) && !concatenated(text, index, literal.end)) literals.push_back(literal.body);
+            if (!literal.escaped && valid_name(literal.body) && !concatenated(text, index, literal.end)) {
+                literals.push_back(literal.body);
+                if (wings && loadout_key(text, index, literal.end)) wings->ship_keys.push_back(upper(literal.body));
+            }
             index = literal.end;
             continue;
         }
@@ -301,7 +324,7 @@ core::Result<ScriptTypeNames> script_type_names(const vfs::Vfs& filesystem, cons
     }
     std::sort(paths.begin(), paths.end());
     paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
-    SquadronLookups wings;
+    LoadoutLookups wings;
     for (const auto& path : paths) {
         const auto module_script = script::read_script(filesystem, path);
         if (!module_script) return Result::failure(module_script.error());
@@ -313,10 +336,12 @@ core::Result<ScriptTypeNames> script_type_names(const vfs::Vfs& filesystem, cons
     if (campaign_catalog && wings.enabled) {
         wings.finalize();
         for (const auto& definition : campaign_catalog->definitions()) {
-            if (definition.category != data::Category::game_object || !definition.namespace_winner
-                || !core::iequals(definition.type_name, "Squadron")) continue;
+            if (definition.category != data::Category::game_object || !definition.namespace_winner) continue;
+            const bool squadron = core::iequals(definition.type_name, "Squadron");
+            if (!squadron && !core::iequals(definition.type_name, "SpaceUnit")
+                && !core::iequals(definition.type_name, "SkirmishSpaceUnit")) continue;
             auto name = upper(definition.id);
-            if (wings.matches(name)) result.candidates.push_back(std::move(name));
+            if (wings.matches(name, squadron)) result.candidates.push_back(std::move(name));
         }
     }
     std::sort(result.names.begin(), result.names.end());

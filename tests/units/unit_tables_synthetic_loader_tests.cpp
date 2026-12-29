@@ -3934,10 +3934,29 @@ void script_named_lookup_types() {
             xml.insert(xml.rfind("</Objects>"), std::string("<Squadron Name=\"") + name
                 + "\"><Variant_Of_Existing_Type>Test_Squadron</Variant_Of_Existing_Type></Squadron>\n");
         }
+        // CSQ-04: a station can dispatch individual ships from the same table as its wings.
+        xml.insert(xml.rfind("</Objects>"), R"xml(
+<SkirmishSpaceUnit Name="Guard"><Variant_Of_Existing_Type>Test_Frigate</Variant_Of_Existing_Type></SkirmishSpaceUnit>
+<SpaceUnit Name="Local_Guard"><Variant_Of_Existing_Type>Test_Frigate</Variant_Of_Existing_Type></SpaceUnit>
+<SpaceUnit Name="Story_Guard"><Variant_Of_Existing_Type>Test_Frigate</Variant_Of_Existing_Type></SpaceUnit>
+)xml");
         write_fixture(tree.root, xml);
         write(tree.root / "Scripts" / "Library" / "loadout.lua",
             "return {standard='patrol', groups={['ESCORT']=1}, other='Test_Frigate'} -- 'Commented'\n");
-        write(tree.root / "Scripts" / "Story" / "unused.lua", "return 'StoryWing'\n");
+        write(tree.root / "Scripts" / "Library" / "station.lua", R"lua(
+return {
+    ['guard'] = { north = { count = 1 } },
+    [ "Escort" ] = { north = { count = 2 } },
+    ['Test_Frigate'] = { price = 3 },
+    ['Team'] = { north = { count = 1 } },
+    -- ['Test_Frigate'] = { north = { count = 4 } },
+    ['Unknown_Guard'] = { north = { count = 1 } }
+}
+)lua");
+        write(tree.root / "Scripts" / "Library" / "region.lua",
+            "return { [ \"LOCAL_guard\" ] =\n { south = { count = 1 } } }\n");
+        write(tree.root / "Scripts" / "Story" / "unused.lua",
+            "return { 'StoryWing', ['Story_Guard'] = { north = { count = 1 } } }\n");
         const auto run = [&](const bool campaign) -> std::optional<eawr::units::UnitTables> {
             const std::array mounts{eawr::vfs::MountSpec{"base", tree.root, "data", {}}};
             auto mounted = eawr::vfs::Vfs::mount(mounts);
@@ -3959,12 +3978,21 @@ void script_named_lookup_types() {
             return std::move(loaded).value();
         };
         const auto plain = run(true);
-        expect(plain && !plain->find("Patrol"), "carrier lookup: data alone never registers a squadron");
+        expect(plain && !plain->find("Patrol") && !plain->find("Guard") && !plain->find("Local_Guard"),
+            "carrier lookup: data alone never registers a squadron or an escort ship");
+        write(tree.root / "Scripts" / "GameObject" / "inspect.lua",
+            "function inspect(name) return Find_Object_Type(name) end\n");
+        write(tree.root / "Scripts" / "GameObject" / "carrier.lua",
+            "function launch(t, p, owner) return Spawn_Unit(t, p, owner) end\n");
+        const auto separate = run(true);
+        expect(separate && !separate->find("Guard") && !separate->find("Local_Guard"),
+            "station lookup: unrelated lookup and spawn calls in separate scripts keep data keys out");
         write(tree.root / "Scripts" / "GameObject" / "carrier.lua",
             "local size = '_half'\nfunction launch(name, p, owner)\n"
             "  return Spawn_Unit(Find_Object_Type(name), p, owner)\nend\n");
         const auto skirmish = run(false);
-        expect(skirmish && !skirmish->find("Patrol") && !skirmish->find("Escort"),
+        expect(skirmish && !skirmish->find("Patrol") && !skirmish->find("Escort")
+            && !skirmish->find("Guard") && !skirmish->find("Local_Guard"),
             "carrier lookup: the same scripts keep the skirmish roster unchanged");
         const auto battle = run(true);
         expect(battle && battle->is_script_named("Patrol") && battle->is_script_named("Patrol_Half")
@@ -3972,7 +4000,11 @@ void script_named_lookup_types() {
             "carrier lookup: loadout name, assembled variant and group are lookup-only, existing wing stays ordinary");
         expect(battle && !battle->find("Test_Frigate") && !battle->find("Patrol_Double")
             && !battle->find("Commented") && !battle->find("StoryWing"),
-            "carrier lookup excludes non-squadrons, unauthored suffixes, comments and unrelated script roots");
+            "carrier lookup excludes unrelated ships, unauthored suffixes, comments and unrelated script roots");
+        expect(battle && battle->is_script_named("Guard") && battle->is_script_named("Local_Guard"),
+            "station lookup: both the skirmish ship and the regional ship are lookup-only");
+        expect(battle && !battle->find("Story_Guard") && !battle->find("Unknown_Guard") && !battle->find("Team"),
+            "station lookup: story-only entries, undeclared names and non-ship table keys stay out");
         if (battle) {
             const auto setup = eawr::skirmish::ai_setup({}, {}, *battle);
             const auto motion = eawr::units::motion_table(*battle);
@@ -3981,6 +4013,11 @@ void script_named_lookup_types() {
             expect(wing != setup.content.types.end() && wing->lookup_only && wing->squadron
                 && motion && motion.value().squadrons.find_squadron(wing->type_id),
                 "carrier lookup: the scripted variant has a type handle and a flyable profile");
+            for (const auto* name : {"GUARD", "LOCAL_GUARD"}) {
+                expect(std::any_of(setup.content.types.begin(), setup.content.types.end(), [&](const auto& type) {
+                    return type.name == name && type.lookup_only && !type.squadron && !type.craft;
+                }), "station lookup: the escort resolves to an individual ship in the tactical host");
+            }
         }
     }
     // SSU-09: the scan sees string-literal arguments only, outside comments and other strings.

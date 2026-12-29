@@ -50,3 +50,24 @@ It creates no AI, orders or craft. The script still decides whether to launch.
 Test identical equations on a ship with a bay and one without. Check that a
 different no-AI query and a query about the other ship still end their scripts.
 Compare results across worker counts.
+
+## CSQ-04. Station escorts
+
+Evidence from mounted campaign data, a controlled reconstruction and a fresh
+campaign battle. A station's loadout can mix squadrons with individual ships.
+Its script reads a type from a table key, chooses a nested entry by faction or
+region, then looks up that name again in a timer callback. The primary station
+and a defensive emplacement both requested the same escort on the same tick.
+A missing handle stopped each callback before creation. The shipyard reached
+the same failure later. Retail timing remains unverified.
+
+Apply the CSQ-01 campaign space gate. In addition to squadron names, consider
+a whole short string used as the key of a table whose first field is a named
+subtable, such as `['Guard'] = { north = { count = 1 } }`. Resolve only declared
+`SpaceUnit` and `SkirmishSpaceUnit` ships this way. The usual SSU-09 admission
+and lookup-only rules apply. Selection and timing stay with the script.
+
+Test both kinds of ship, a mixed fleet and a separate regional table. Exclude
+scalar prices, comments, story-only data, unknown names and unrelated object
+kinds. Without a dynamic spawning script or outside campaign space battles,
+the new keys contribute nothing.
