@@ -426,12 +426,11 @@ void GalacticSession::Impl::execute_movement(const GameCommand& command, std::ui
     session_detail::execute_native_movement(*this, command, tick, events, pending_local_conflict, returning_player, single_hop_raid);
     note_created_fleets(std::span(events).subspan(first)); // the remnant a departure leaves behind
     reconcile_income_source_order();
-    // WGUI-122: only the accepted departure assigns its final enroute identity
-    // with notify=true. Shadow admissions have no external feedback side effects;
-    // their eventual ordered native commit enters this same owner.
-    if (!events.empty() && events.back().kind == GalacticEventKind::movement_begin) {
-        const auto& move = std::get<MoveFleet>(command.payload);
-        notify_fleet_approach(move.fleet, move.path.back(), true, events.size());
+    // WGUI-114/122, GAR-02: movement_begin carries the committed enroute planet.
+    // A native raid can request a longer path while admitting only its first hop.
+    if (events.size() > first && events.back().kind == GalacticEventKind::movement_begin) {
+        const auto& departure = events.back();
+        notify_fleet_approach(departure.subject, departure.value, true, events.size());
     }
 }
 

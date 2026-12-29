@@ -13,6 +13,67 @@ using namespace galactic_test;
 using eawr::platform::LiveGameSession;
 using namespace std::chrono_literals;
 
+// GAR-02 and WGUI-114/122: a native raid retains its goal between separately admitted hops.
+void native_raid_approach(galactic::GalacticSetup setup) {
+    using Notice = galactic::GalacticFeedbackNotice;
+    const auto guarded = setup.planets[0].id, source = setup.planets[1].id;
+    const auto unguarded = setup.planets[2].id, friendly = setup.planets[3].id;
+    auto& attacker = setup.fleets[1];
+    auto& transport = attacker.members.front();
+    transport.type = 1001;
+    setup.fleet_control->types.push_back({1001, true, true, false});
+    setup.control->types.push_back({1001, 0, false, true});
+    setup.observer->types.push_back({1001, false, false, false});
+    setup.census->types.push_back({1001, {}, 0});
+    setup.census->objects.back() = ability_fixture::census_actor(transport.id, transport.type, 2, source, attacker.id);
+    setup.census->objects.back().combat_role = galactic::ActorCombatRole::transport;
+    setup.census->objects.push_back(ability_fixture::census_actor(42, 1000, 2, source, transport.id));
+    auto& movement = *setup.movement;
+    movement.types.push_back({1001, ability_fixture::whole(10000), ability_fixture::whole(100), 0, true, false, false, false, true});
+    movement.contents.push_back({transport.id, {{42, 1000}}});
+    movement.raid = galactic::RaidSetup{{0, 0, 1, 0, 1}, {{1000, 1, false, false}, {1001, 0, false, false}}};
+
+    // An ordinary order commits its entire route at once, including the guarded destination.
+    {
+        auto game = galactic::GalacticSession::create(setup).value();
+        std::vector<Notice> notices;
+        game.set_feedback_notice_handler([&](const auto& notice) { notices.push_back(notice); });
+        const galactic::MoveFleet move{attacker.id, {source, friendly, guarded}, {}};
+        expect(game.admit_native_fleet(2, move).value().admitted && notices.size() == 1
+            && notices.front().kind == Notice::Kind::enemy_approaching && notices.front().planet == guarded,
+            "an ordinary multi-hop departure still warns its final destination");
+    }
+    for (const bool guarded_first : {false, true}) {
+        const auto next = guarded_first ? guarded : friendly;
+        const auto goal = guarded_first ? unguarded : guarded;
+        auto game = galactic::GalacticSession::create(setup).value();
+        std::vector<Notice> notices;
+        game.set_feedback_notice_handler([&](const auto& notice) { notices.push_back(notice); });
+        auto decision = game.begin_native_actions(2, 8).value();
+        const galactic::MoveFleet raid{attacker.id, {source, next, goal}, {}, true};
+        const auto proposed = decision.admit_fleet(2, raid, false).value();
+        expect(proposed.admitted && !decision.intents().empty() && notices.empty(),
+            "a proposed raid records an intent without emitting an approach");
+        if (!proposed.admitted || decision.intents().empty()) continue;
+        expect(game.readmit_native_fleet(decision.intents().front()).value().admitted,
+            "native replay commits the first hop");
+        const auto& moving = game.snapshot()->fleets()[1];
+        expect(moving.motion.transit && moving.motion.transit->path.back() == next && moving.raid_destination == goal,
+            "the retained raid goal is distinct from the committed enroute planet");
+        if (!guarded_first) {
+            expect(notices.empty(), "an intermediate friendly hop must not warn the future target");
+            eawr::sim::InlineExecutor executor;
+            for (int tick = 0; tick < 20 && game.snapshot()->fleets()[1].motion.transit; ++tick)
+                (void)game.step(executor).value();
+            expect(game.admit_native_fleet(2, galactic::MoveFleet{attacker.id, {next, goal}, {}, true}).value().admitted,
+                "the raid commits its final hop");
+        }
+        expect(notices.size() == 1 && notices.front().kind == Notice::Kind::enemy_approaching
+            && notices.front().planet == guarded && notices.front().player == 1,
+            "only the committed hop toward the defended planet warns its owner, exactly once");
+    }
+}
+
 void approach_feedback() {
     using Notice = galactic::GalacticFeedbackNotice;
     eawr::platform::GalacticApproachThrottle clock;
@@ -67,11 +128,12 @@ void approach_feedback() {
             && notices[0].planet == target && notices[0].player == 1 && notices[0].preceding_events >= 2,
             "enroute commit carries recipient/final planet after its departure events");
         if (control == 0) {
+            if (workers == 1) native_raid_approach(setup);
             LiveGameSession::Options options; options.workers = workers; options.pacing = LiveGameSession::Pacing::driven;
             auto live = LiveGameSession::start(setup, options).value();
             live->submit(move); live->advance_to(4);
             expect(live->wait_for(4, 10s), "approach feed advances past skipped presentation frames");
-            const auto batch = live->galactic_events_after(0);
+            const auto batch = live->galactic_events_after(0, galactic::SeatId{1});
             std::vector<eawr::platform::LiveGalacticEvent> retained;
             for (const auto& published : batch.events) if (published.feedback
                 && published.feedback->kind == Notice::Kind::enemy_approaching) retained.push_back(published);
