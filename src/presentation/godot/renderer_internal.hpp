@@ -28,6 +28,7 @@
 #include "upload_identity_pool.hpp"
 #include "texture_budget.hpp"
 #include "model_digest_memo.hpp"
+#include "mesh_rest_pose.hpp"
 #include "model_recipe.hpp"
 #include "texture_recipe.hpp"
 #include "texture_census.hpp"
@@ -83,6 +84,8 @@ using namespace godot;
 
 // Private declarations shared by the Godot renderer implementation files.
 namespace eawr::presentation::godot_backend {
+
+namespace detail { class MeshUploadChecks; }
 
 [[nodiscard]] std::string utf8(const String& value);
 [[nodiscard]] Transform3D transform_from(const std::array<float, 16>& matrix);
@@ -954,7 +957,7 @@ private:
     [[nodiscard]] bool upload_mesh(RenderingServer& rendering, const ModelView& source, Resource& target,
         bool authored_binormals = false, bool resident = true,
         legacy::AuthoredNormal authored_normal = legacy::AuthoredNormal::unread, bool clump_centres = false,
-        StreamPlaces::Shape* places = nullptr);
+        StreamPlaces::Shape* places = nullptr, const detail::MeshUploadChecks* checks = nullptr);
     // Tells our own grass shader where the mesh of its cards lies in the model, unless the land map already did (G-03).
     static void bind_clump_frame(RenderingServer& rendering, Resource& resource);
     [[nodiscard]] bool admit_resource(RenderingServer& rendering, sim::AssetId asset, Resource& resource);
@@ -1034,8 +1037,9 @@ private:
     [[nodiscard]] static std::optional<PooledTexture> make_pooled(RenderingServer& rendering,
         const assets::Texture& source, const detail::GpuItem& item, std::uint32_t drop);
     void commit_pooled(RenderingServer& rendering, PooledTexture pooled);
-    [[nodiscard]] static Stream::Job stream_job(RenderingServer& rendering, const detail::TextureRecipe& recipe);
-    void stream_request(RenderingServer& rendering, const Resource& resource, bool urgent);
+    [[nodiscard]] static Stream::Job stream_job(RenderingServer& rendering, const detail::TextureRecipe& recipe,
+        bool arrival = false);
+    void stream_request(RenderingServer& rendering, const Resource& resource, bool urgent, bool arrival = false);
     void stream_install(RenderingServer& rendering, sim::AssetId asset);
     void stream_service(RenderingServer& rendering, std::uint64_t tick);
     // An asset starts to wait for its textures, and stops: served, released or evicted.
@@ -1048,6 +1052,7 @@ private:
     void chain_install(RenderingServer& rendering);
     detail::WantedChains chains_;
     detail::TextureWaiters stream_waiters_;
+    detail::ArrivalTextureWindow arrival_textures_;
     StreamPlaces stream_places_; // where the pieces of the waiting assets are
     std::set<sim::AssetId> stream_pending_; // Resource::stream_pending says the same of one asset
     detail::PendingTextureGate stream_gate_;
@@ -1109,6 +1114,7 @@ private:
     static void release_instance_skeleton(RenderingServer* rendering, Instance& instance);
     static void retire_replaced_skeleton(RenderingServer& rendering, Instance& instance);
     BillboardPoseScratch<Transform3D> billboard_pose_;
+    detail::RigidRestCache rigid_rest_;
     // Per-entity light scale RGB (set_light_scale); absent means (1, 1, 1).
     std::unordered_map<sim::EntityId, std::array<float, 3>> light_scales_;
     std::unordered_map<sim::EntityId, std::array<float, 2>> tread_offsets_;

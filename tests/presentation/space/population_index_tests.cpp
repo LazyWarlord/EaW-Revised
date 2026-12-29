@@ -1,4 +1,5 @@
 #include "../../support/check.hpp"
+#include "../../../apps/viewer/src/surface_bind_poses.hpp"
 #include "eawr/presentation/space/compose_slot_pages.hpp"
 #include "eawr/presentation/space/population_index.hpp"
 #include "eawr/presentation/space/parked_places.hpp"
@@ -7,6 +8,7 @@
 #include "../../../src/presentation/godot/texture_budget.hpp"
 #include "../../../src/presentation/godot/texture_stream.hpp"
 #include "../../../apps/viewer/src/land_damage_assets.hpp"
+#include "../../../apps/viewer/src/map_prop_textures.hpp"
 #include "../../../src/presentation/godot/legacy/mesh_shield.hpp"
 #include "../../../src/presentation/godot/legacy/tree.hpp"
 
@@ -53,6 +55,35 @@ struct Piece final {
 };
 struct Clip final { std::size_t ship{}; };
 const auto hull = [](const Piece& piece) { return !piece.shield && !piece.attached; };
+
+void test_surface_bind_poses() {
+    using eawr::presentation::godot_backend::SurfaceBindPoses;
+    SurfaceBindPoses poses;
+    eawr::assets::Model model;
+    model.bones.resize(2);
+    for (auto& bone : model.bones) bone.relative_transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    model.bones[1].parent = 0;
+    model.bones[0].relative_transform[3] = 3.0F;
+    auto owner = std::make_shared<const eawr::assets::Model>(model);
+    std::weak_ptr<const eawr::assets::Model> geometry = owner;
+    auto first = poses.get(owner);
+    auto second = poses.get(owner);
+    expect(first && first == second && first->at(1).model_asset[12] == 3.0F,
+        "surfaces of the same immutable model share their initial pose");
+    owner.reset();
+    expect(geometry.expired() && !poses.get({}), "a live surface pose must not keep the geometry alive");
+    model.bones[0].relative_transform[3] = -4.0F;
+    owner = std::make_shared<const eawr::assets::Model>(model);
+    auto fresh = poses.get(owner);
+    expect(fresh && fresh != first && fresh->at(1).model_asset[12] == -4.0F
+        && first && first->at(1).model_asset[12] == 3.0F, "a replacement model samples its own hierarchy");
+    std::weak_ptr<const SurfaceBindPoses::Bones> weak = fresh;
+    fresh.reset();
+    expect(weak.expired() && poses.get(owner), "only live surface records retain a pose");
+    model.bones[0].parent = 1;
+    owner = std::make_shared<const eawr::assets::Model>(model);
+    expect(!poses.get(owner) && !poses.get(owner), "invalid hierarchies retain the unposed fallback");
+}
 
 void test_linear_frame_budget() {
     // Interleaved surfaces exercise the index independently of composition order.
@@ -1245,6 +1276,36 @@ void test_pending_texture_gate() {
     expect(gate.due(1, true) && gate.due(1, true) && !gate.due(1, false), "a waiting asset in the view is served at once");
 }
 
+void test_map_prop_textures() {
+    using eawr::presentation::godot_backend::map_prop_surfaces;
+    using Assets = std::vector<eawr::sim::AssetId>;
+    struct Slot final {
+        EntityId live_entity{};
+        bool launch_slot{}, death_clone{}, projectile_slot{}, placement_preview{}, breakoff{};
+    };
+    const std::array<EntityId, 3> props{3, 7, 11};
+    std::vector<Slot> slots{{}, {4}, {7}, {3}, {11}, {3}};
+    std::vector<Assets> surfaces{{1}, {2}, {6, 8, 6}, {8, 5}, {9}};
+    expect(map_prop_surfaces(slots, surfaces, props) == Assets{6, 8, 5, 9},
+        "FW-24: only unfogged live props count, in first surface order, stopping at the shorter table");
+    expect(map_prop_surfaces(slots, surfaces, {}).empty(), "no classified props means no warm-up");
+    slots = {{3, true}, {7, false, true}, {11, false, false, true},
+             {7, false, false, false, true}, {3, false, false, false, false, true}};
+    expect(map_prop_surfaces(slots, surfaces, props).empty(), "auxiliary slots never request prop textures");
+    slots.assign(257, Slot{4});
+    slots[255] = slots[256] = Slot{7};
+    surfaces.assign(257, Assets{1});
+    surfaces.back() = {2};
+    expect(map_prop_surfaces(slots, surfaces, props) == Assets{1}, "only the first 256 placements are inspected");
+    slots.assign(2, Slot{7});
+    surfaces = {Assets(511, 1), {2, 3}};
+    expect(map_prop_surfaces(slots, surfaces, props) == Assets{1, 2}, "duplicates spend the 512 reference budget");
+    surfaces.front().clear();
+    for (unsigned id = 1; id <= 65; ++id) surfaces.front().push_back(id);
+    const auto limited = map_prop_surfaces(slots, surfaces, props);
+    expect(limited.size() == 64 && limited.back() == 64, "at most 64 distinct surfaces reach optional admission");
+}
+
 void test_land_damage_assets() {
     using Stages = std::vector<eawr::presentation::ui::DamageStage>;
     eawr::presentation::godot_backend::LandDamageAssets damage;
@@ -1266,6 +1327,7 @@ void test_land_damage_assets() {
 }
 
 int main() {
+    test_surface_bind_poses();
     test_linear_frame_budget();
     test_append_equals_rebuild();
     test_gathered_pieces_equal_full_walk();
@@ -1284,6 +1346,7 @@ int main() {
     test_turned_part_of_a_stretched_object();
     test_texture_stream();
     test_land_damage_assets();
+    test_map_prop_textures();
     test_texture_stream_unused();
     test_streamed_texture_after_drop();
     test_wanted_chains();

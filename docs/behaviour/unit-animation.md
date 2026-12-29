@@ -17,6 +17,23 @@ Input: the tactical snapshot the live session publishes (instance transforms, th
 the clip position on the presentation clock. Nothing is written back to the simulation, so the
 headless replay hashes do not change.
 
+## Upload checks for hidden geometry
+
+GM-03 uploads each model surface once. The viewer also checks whether its
+triangles can collapse under a hidden skin palette (UA-C6). During play, for a resident
+single surface with 128 KiB to 8 MiB of vertex and index data and at most
+4,096 bones, the existing identity worker can do that check and calculate
+the mesh ledger key. The rendering thread uses a finished result or runs
+the same checks locally at submission. Battle loading, dormant surfaces
+and whole-model uploads keep the local path. The worker has no access to
+rendering resources.
+
+This scheduling choice comes from local frame traces showing repeated
+geometry walks during a large group of uploads. A loading trial reduced
+time in the mesh step but showed no overall startup benefit. The renderer resource
+contracts hold a worker back, release it and compare the result against
+an independent ledger calculation, including the billboard exception.
+
 ## Rules
 
 - **UA-01 Clip names.** FoC names a model's clips by rule, not in XML. When it loads a model it
@@ -266,6 +283,26 @@ headless replay hashes do not change.
   bone i (from 1) takes clip track i-1, by position. Neither step compares bone names, and bone 0 takes no
   track. (debug build, set-animation and posing steps, read 2026-12-10)
 
+### Rigid surface uploads
+
+The viewer validates a rigid model's bind pose before choosing eager or
+dormant upload (GM-05). Adjacent surfaces of the same immutable model
+can reuse that pose. The renderer remembers one model weakly and keeps
+at most 4,096 bones in this cache. A different snapshot, a reloaded or
+derived model, or a larger hierarchy still runs the normal validation.
+
+All vertices of a rigid surface share the same bind transform and
+cofactor matrix. Positions include translation, directions use the
+linear part and mirrored normals keep the existing determinant sign.
+The stored normal remains available to materials that read it directly.
+
+A single rigid surface uses its complete batch bounds as its one moving
+texture box. Its triangles share a bone origin when hidden (UA-C6).
+Only referenced vertices affect the collapse test, even if an unused
+position is non-finite. These are project optimizations. Local upload
+traces showed many surfaces sampling the same model in one frame.
+Renderer resource contracts exercise the reuse and refusal paths.
+
 ## The M2 roster
 
 The FoC archives hold these clips for the pinned types (UA-01; the live-session report's
@@ -286,6 +323,20 @@ So an M2 unit plays no clip while it lives: no pinned model has an idle, move, a
 turret clip, and the X-wing's S-foil clips need the `SPOILER_LOCK` ability, which the tactical
 snapshot does not carry. The capital ships and stations play their clone's `DIE`
 clip when they die.
+
+## Surface bounds and initial poses
+
+The viewer uploads a model's surfaces separately (GM-03). Adjacent
+surfaces of the same loaded model can share one immutable, unanimated
+pose. Each surface still measures its own vertices in model space,
+including rejected surfaces that contribute to unit selection. An
+invalid hierarchy still uses the original unposed bounds. The cache
+holds both the model and the pose weakly and belongs to one compose batch.
+
+This is a project choice. Local composition traces showed repeated bind
+sampling after renderer upload. The population index contracts check
+replacement, failure and lifetime. The space-map source cases verify that
+rejected geometry uses the same measurement path as drawn surfaces.
 
 ## Cases
 

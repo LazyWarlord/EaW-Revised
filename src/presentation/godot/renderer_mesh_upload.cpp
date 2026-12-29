@@ -11,10 +11,11 @@
 #include "eawr/presentation/lighting/clump_turn.hpp"
 #include "eawr/presentation/render_sync.hpp"
 #include "renderer_upload_internal.hpp"
+#include "mesh_upload_checks.hpp"
 #include "texture_budget.hpp"
 #include "block_layers.hpp"
 #include "texture_mip_tail.hpp"
-#include "mesh_rest_pose.hpp"
+#include "../animation/rigid_vertex.hpp"
 #include "mesh_hidden_geometry.hpp"
 #include <godot_cpp/classes/engine.hpp>
 // Last: it may include <windows.h>.
@@ -510,7 +511,7 @@ bool GodotRenderer::Impl::apply_texture_drop(RenderingServer& rendering, const s
 [[nodiscard]] bool GodotRenderer::Impl::upload_mesh(
     RenderingServer& rendering, const ModelView& source, Resource& target, const bool authored_binormals,
     const bool resident, const legacy::AuthoredNormal authored_normal_use, const bool clump_centres,
-    StreamPlaces::Shape* const places) {
+    StreamPlaces::Shape* const places, const detail::MeshUploadChecks* const checks) {
     core::load_profile::Scope scope(core::load_profile::Phase::mesh_upload);
     const render_sync::Scope sync_scope(render_sync::Site::upload_mesh);
     target.category_triangles = 0;
@@ -532,7 +533,7 @@ bool GodotRenderer::Impl::apply_texture_drop(RenderingServer& rendering, const s
     target.census_rigid_surfaces = target.census_palette_surfaces = target.census_plain_surfaces = target.census_rigid_bones = 0;
     target.rigid_bone = -1;
     std::vector<std::uint8_t> census_rigid_bone_seen(source.bones.size(), 0);
-    target.hidden_geometry_collapses = detail::hidden_skin_geometry_collapses(source);
+    if (!checks) target.hidden_geometry_collapses = detail::hidden_skin_geometry_collapses(source);
     target.billboard_modes.clear();
     target.bone_parents.clear();
     target.bind_models.clear();
@@ -562,7 +563,8 @@ bool GodotRenderer::Impl::apply_texture_drop(RenderingServer& rendering, const s
     // Rigid ALO vertices are stored in their bone's space and move to bind
     // model space here, so one animated * inverse(bind) palette places
     // both routes (Player::rigid_vertex_to_bind).
-    std::optional<animation::Pose> rest;
+    std::optional<animation::Pose> scratch;
+    auto& rest = target.recipe ? rigid_rest_.select(source.original, target.recipe->model.snapshot(), scratch) : scratch;
     detail::ContentDigest mesh_digest;
     mesh_digest.scalar(authored_binormals);
     mesh_digest.scalar(static_cast<std::uint8_t>(authored_normal_use));
@@ -635,32 +637,33 @@ bool GodotRenderer::Impl::apply_texture_drop(RenderingServer& rendering, const s
                 || (custom0 && !binormal_out) || (clump_centres && !centre_out) || (skinned && (!bone_out || !weight_out)))) return false;
             if (skinned) target.skinned = true;
             lighting::clump_turn::Box cards; // of this surface, in the space of its uploaded corners
+            std::optional<animation::detail::RigidBasis> basis;
+            if (rigid_bind) basis.emplace(*rigid_bind);
             for (std::size_t index = 0; index < submesh.vertices.size(); ++index) {
-                const assets::Vertex vertex = rigid_bind
-                    ? animation::Player::rigid_vertex_to_bind(*rigid_bind, submesh.vertices[index])
-                    : submesh.vertices[index];
-                // A rigid mesh's stored normal is in its bone's space; a family that reads it there keeps it.
-                const Vector3 point = axis_convert(vertex.position);
+                const auto& vertex = submesh.vertices[index];
+                const auto bound_normal = basis ? basis->normal(vertex.normal) : vertex.normal;
+                const auto bound_binormal = basis ? basis->direction(vertex.binormal) : vertex.binormal;
+                const Vector3 point = axis_convert(basis ? basis->point(vertex.position) : vertex.position);
+                // A family reading the normal in bone space keeps the stored value.
                 const Vector3 normal = axis_convert(legacy::upload_normal(
-                    authored_normal_use, submesh.vertices[index].normal, vertex.normal)).normalized();
+                    authored_normal_use, vertex.normal, bound_normal)).normalized();
                 if (render_categories::ablation != "off") {
                     if (!target.diagnostic_bounds) target.diagnostic_bounds = AABB(point, Vector3());
                     else target.diagnostic_bounds->expand_to(point);
                 }
-                const Vector3 tangent = axis_convert(vertex.tangent).normalized();
-                const Vector3 binormal = axis_convert(vertex.binormal).normalized();
+                const Vector3 tangent = axis_convert(basis ? basis->direction(vertex.tangent) : vertex.tangent).normalized();
+                const Vector3 binormal = axis_convert(bound_binormal).normalized();
                 vertex_out[index] = point;
                 if (!target.batch_bounds) target.batch_bounds = AABB(point, Vector3());
                 else target.batch_bounds->expand_to(point);
                 normal_out[index] = normal;
                 uv_out[index] = Vector2(vertex.texcoord[0].x, vertex.texcoord[0].y);
                 if (clump_centres) { // as stored, without a check, like the original (G-03)
-                    const assets::Vertex& corner = submesh.vertices[index];
-                    const auto& stored = corner.bone_weights;
+                    const auto& stored = vertex.bone_weights;
                     centre_out[index] = Vector2(stored[0], stored[1]);
                     lighting::clump_turn::hold_turn(cards, rigid_bind ? *rigid_bind : lighting::clump_turn::unmoved,
-                        corner.position, {stored[0], stored[1]});
-                    target.clump_tip = std::max(target.clump_tip, std::abs(1.0F - corner.texcoord[0].y));
+                        vertex.position, {stored[0], stored[1]});
+                    target.clump_tip = std::max(target.clump_tip, std::abs(1.0F - vertex.texcoord[0].y));
                 }
                 // Authored vertex colour; only shaders that read COLOR see it.
                 color_out[index] = Color(vertex.color.x, vertex.color.y, vertex.color.z, vertex.color.w);
@@ -670,14 +673,14 @@ bool GodotRenderer::Impl::apply_texture_drop(RenderingServer& rendering, const s
                 tangent_out[index * 4 + 3] = normal.cross(tangent).dot(binormal) < 0.0 ? -1.0F : 1.0F;
                 if (authored_normal_use != legacy::AuthoredNormal::unread) {
                     const Vector3 authored_normal = authored_normal_use == legacy::AuthoredNormal::empty_channel
-                        ? Vector3() : axis_convert(submesh.vertices[index].normal);
+                        ? Vector3() : axis_convert(vertex.normal);
                     const auto channel = legacy::authored_normal_channel({static_cast<float>(authored_normal.x),
                         static_cast<float>(authored_normal.y), static_cast<float>(authored_normal.z)});
                     for (std::size_t axis = 0; axis < 3; ++axis) {
                         binormal_out[index * 3 + axis] = channel[axis];
                     }
                 } else if (authored_binormals) {
-                    const Vector3 authored = axis_convert(vertex.binormal);
+                    const Vector3 authored = axis_convert(bound_binormal);
                     const auto coefficients = legacy::binormal_coefficients(
                         {static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z)},
                         {static_cast<float>(tangent.x), static_cast<float>(tangent.y), static_cast<float>(tangent.z)},
@@ -717,7 +720,12 @@ bool GodotRenderer::Impl::apply_texture_drop(RenderingServer& rendering, const s
                 target.batch_bounds->expand_to(card_low);
                 target.batch_bounds->expand_to(card_high);
             }
-            if (places != nullptr && !submesh.vertices.empty()) {
+            if (places && !submesh.vertices.empty() && rigid_skinned
+                && source.meshes.size() == 1 && mesh.submeshes.size() == 1) {
+                // A single rigid surface has one influence. Its streaming box
+                // includes the same vertices and card expansion as the batch.
+                places->push_back({{static_cast<std::uint32_t>(mesh.bone), *target.batch_bounds}});
+            } else if (places != nullptr && !submesh.vertices.empty()) {
                 std::map<std::uint32_t, AABB> boxes;
                 const auto grow = [&boxes](const std::uint32_t bone, const Vector3& point) {
                     if (const auto [box, first] = boxes.try_emplace(bone, point, Vector3()); !first) box->second.expand_to(point);
@@ -769,9 +777,17 @@ bool GodotRenderer::Impl::apply_texture_drop(RenderingServer& rendering, const s
                 rendering.mesh_surface_set_material(target.mesh, target.surface_count, target.material);
                 ++target.surface_count;
             }
-            mesh_digest.scalar(mesh.bone);
-            mesh_digest.bytes(submesh.vertices.data(), submesh.vertices.size() * sizeof(assets::Vertex));
-            mesh_digest.bytes(submesh.indices.data(), submesh.indices.size() * sizeof(std::uint16_t));
+            // Only single-surface resident uploads can have a worker result.
+            // Never wait for the identity queue on the frame thread.
+            if (const auto result = checks ? checks->poll() : std::nullopt) {
+                target.hidden_geometry_collapses = result->hidden;
+                mesh_digest = result->digest;
+            } else {
+                if (checks) target.hidden_geometry_collapses = detail::hidden_skin_geometry_collapses(source);
+                mesh_digest.scalar(mesh.bone);
+                mesh_digest.bytes(submesh.vertices.data(), submesh.vertices.size() * sizeof(assets::Vertex));
+                mesh_digest.bytes(submesh.indices.data(), submesh.indices.size() * sizeof(std::uint16_t));
+            }
             mesh_bytes += detail::surface_gpu_bytes(submesh.vertices.size(), submesh.indices.size(),
                 palette_skinned || rigid_skinned, custom0, clump_centres);
         }

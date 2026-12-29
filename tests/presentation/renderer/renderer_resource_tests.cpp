@@ -1,6 +1,7 @@
 #include "renderer_test_support.hpp"
 #include "eawr/presentation/render_churn.hpp"
 #include "upload_identity_pool.hpp"
+#include "mesh_upload_checks.hpp"
 #include "lighting_propagation.hpp"
 #include "gpu_memory_ledger.hpp"
 #include "block_layers.hpp"
@@ -11,6 +12,7 @@
 #include "device_memory_probe.hpp"
 #include "resource_residency.hpp"
 #include "mesh_rest_pose.hpp"
+#include "mesh_hidden_geometry.hpp"
 #include <algorithm>
 #include <span>
 #include <sstream>
@@ -20,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <future>
 
 namespace eawr_renderer_test {
 
@@ -566,6 +569,77 @@ void upload_identity_streaming_contracts() {
         check(state.input_capacity == 0 && state.pending == 0 && state.peak_input_capacity == 1024U,
             "a job's declared cost is its admission size and is released");
     }
+}
+
+void mesh_upload_checks_contracts() {
+    using namespace eawr;
+    using namespace presentation::godot_backend::detail;
+    auto model = std::make_shared<assets::Model>();
+    model->bones.resize(1);
+    auto& mesh = model->meshes.emplace_back();
+    mesh.visible = false;
+    mesh.bone = 0;
+    auto& surface = mesh.submeshes.emplace_back();
+    surface.vertices.resize(2048);
+    surface.vertices[2].position.z = 13.0F;
+    surface.indices = {2, 0, 1};
+    auto inputs = std::make_shared<UploadIdentityInputs>();
+    inputs->model = model;
+    inputs->cost = surface.vertices.size() * sizeof(assets::Vertex) + surface.indices.size() * sizeof(std::uint16_t);
+    check(!MeshUploadChecks::eligible(*inputs, true, true), "whole-model uploads keep their local checks");
+    inputs->surface = presentation::ModelSurface{0, 0, true};
+    check(MeshUploadChecks::eligible(*inputs, true, true) && !MeshUploadChecks::eligible(*inputs, false, true),
+        "only resident single surfaces offer checks to their identity job");
+    check(!MeshUploadChecks::eligible(*inputs, true, false), "loading retains its original identity budget and work");
+    const auto bytes = inputs->cost;
+    inputs->cost = 128U * 1024U - 1;
+    check(!MeshUploadChecks::eligible(*inputs, true, true), "a tiny surface stays local");
+    inputs->cost = 8U * 1024U * 1024U + 1;
+    check(!MeshUploadChecks::eligible(*inputs, true, true), "optional work has an upper byte bound");
+    inputs->cost = bytes;
+    model->bones.resize(4097);
+    check(!MeshUploadChecks::eligible(*inputs, true, true), "an oversized skeleton stays local");
+    model->bones.resize(1);
+
+    // Block the only worker until the caller has taken the no-wait path.
+    UploadIdentityPool pool(1);
+    std::promise<void> release;
+    const auto barrier = pool.submit_job([gate = release.get_future()] {
+        // A future regression that waits in poll must fail instead of hanging the test.
+        static_cast<void>(gate.wait_for(std::chrono::seconds(10)));
+        return UploadIdentity{};
+    }, 0);
+    const auto identity = inputs->evaluate();
+    auto checks = std::make_shared<MeshUploadChecks>(true, std::uint8_t{2}, false);
+    const auto pending = MeshUploadChecks::submit(pool, inputs, checks);
+    const auto early = checks->poll();
+    auto abandoned = std::make_shared<MeshUploadChecks>(false, std::uint8_t{0}, false);
+    const std::weak_ptr<MeshUploadChecks> weak = abandoned;
+    const auto discarded = MeshUploadChecks::submit(pool, inputs, abandoned);
+    abandoned.reset();
+    const bool expired = weak.expired();
+    release.set_value();
+    barrier.get();
+    check(!early && expired, "a late result cannot stall or keep an abandoned check alive");
+    check(pending.get() == identity && discarded.get() == identity, "optional checks preserve the canonical identity");
+    assets::ContentDigest expected;
+    expected.scalar(true);
+    expected.scalar(std::uint8_t{2});
+    expected.scalar(false);
+    expected.scalar(mesh.bone);
+    expected.bytes(surface.vertices.data(), surface.vertices.size() * sizeof(assets::Vertex));
+    expected.bytes(surface.indices.data(), surface.indices.size() * sizeof(std::uint16_t));
+    const auto result = checks->poll();
+    check(result && result->hidden && result->digest.value() == expected.value(),
+        "the worker publishes both checks for the same forced-visible surface");
+    check(pool.stats().pending == 0 && pool.stats().input_capacity == 0 && model.use_count() == 2,
+        "published checks retain no model or pool capacity");
+    model->bones.front().billboard = 1;
+    auto billboard = std::make_shared<MeshUploadChecks>(false, std::uint8_t{0}, false);
+    const auto done = MeshUploadChecks::submit(pool, inputs, billboard);
+    check(done.get() == inputs->evaluate(), "a play-time upload keeps its identity");
+    const auto changed = billboard->poll();
+    check(changed && !changed->hidden, "billboard motion still rules out a hidden collapse");
 }
 
 void upload_identity_job_failure_contracts() {
@@ -1207,6 +1281,52 @@ void texture_budget_contracts() {
         model.bones[1].parent = 0;
         check(upload_rest(true) && upload_rest(false),
             "GM-05: parent-first rigid upload validates in both residency modes");
+
+        detail::RigidRestCache cache;
+        std::optional<presentation::animation::Pose> scratch;
+        auto owner = std::make_shared<const assets::Model>(model);
+        const std::weak_ptr<const assets::Model> weak = owner;
+        auto& first = cache.select(*owner, owner, scratch);
+        check(detail::prepare_rigid_rest_pose(*owner, true, first), "rigid surface samples a valid bind pose");
+        std::optional<presentation::animation::Pose> next;
+        auto& second = cache.select(*owner, owner, next);
+        check(&first == &second && &second != &next && second.has_value(),
+            "adjacent surfaces of one immutable model reuse its validated pose");
+        check(&cache.select(model, owner, next) == &next && !next,
+            "a derived view cannot borrow the owner's cached pose");
+        check(&cache.select(*owner, {}, next) == &next,
+            "a reloaded model without a retained snapshot uses upload-local storage");
+        owner.reset();
+        check(weak.expired(), "a cached pose cannot pin the model or its geometry");
+        model.bones[0].parent = 1;
+        owner = std::make_shared<const assets::Model>(model);
+        auto& invalid = cache.select(*owner, owner, next);
+        check(!invalid && !detail::prepare_rigid_rest_pose(*owner, true, invalid),
+            "GM-05: switching models validates the new hierarchy even after a successful upload");
+        model.bones.resize(4097);
+        owner = std::make_shared<const assets::Model>(model);
+        check(&cache.select(*owner, owner, next) == &next, "large hierarchies stay local to one upload");
+    }
+    {
+        assets::Mesh mesh;
+        mesh.bone = 0;
+        assets::Submesh surface;
+        surface.vertices.resize(4);
+        surface.indices = {0, 1, 2, 2, 1, 0};
+        const auto collapsed = [&] { return detail::hidden_surface_collapses(mesh, surface, 1); };
+        check(collapsed(), "UA-C6: a rigid indexed surface collapses to one bone origin");
+        surface.vertices[3].position.x = std::numeric_limits<float>::infinity();
+        check(collapsed(), "an unused non-finite vertex must not change the referenced triangles");
+        surface.indices.back() = 3;
+        check(!collapsed(), "a referenced non-finite vertex prevents the hidden shortcut");
+        surface.vertices[3].position.x = 1.0F;
+        surface.indices.back() = 4;
+        check(!collapsed(), "rigid triangles reject out-of-range indices even with all finite positions");
+        surface.indices.pop_back();
+        check(!collapsed(), "an incomplete rigid triangle cannot collapse");
+        surface.indices.clear();
+        surface.vertices.resize(3);
+        check(collapsed(), "a complete unindexed rigid triangle collapses");
     }
     {
         detail::ResourceResidency residency;

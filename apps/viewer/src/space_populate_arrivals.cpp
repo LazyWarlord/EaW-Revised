@@ -6,12 +6,14 @@
 #include "eawr/presentation/hull_surface_diagnostic.hpp"
 #include "frame_timer.hpp"
 #include "render_profile_viewport.hpp"
+#include "surface_texture_plan.hpp"
 
 #include "family_textures.hpp"
 #include "missing_texture.hpp"
 #include "space_populate_internal.hpp"
 #include "shield_shell.hpp"
 #include "compose_texture_cache.hpp"
+#include "texture_prefetch_policy.hpp"
 #include "eawr/scene/model_prefetch.hpp"
 #include "eawr/scene/shader_routes.hpp"
 #include "eawr/scene/texture_prefetch.hpp"
@@ -26,6 +28,7 @@
 #include "eawr/presentation/ui/pads.hpp"
 #include "eawr/presentation/particles/map_attachment_owner.hpp"
 #include "eawr/sim/math/geometry.hpp"
+#include "surface_bind_poses.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -178,7 +181,7 @@ void report_texture_prefetch(const scene::TexturePrefetchStats& stats) {
 struct SpacePopulation::ComposeBatch final {
     // The budget covers both ordinary and translated textures, including live arrivals.
     ComposeTextureCache textures;
-    std::set<std::tuple<std::string, std::uint32_t, std::uint32_t>> planned_surfaces;
+    SurfaceTexturePlan planned_surfaces;
     // The initial load's texture read-ahead; declared after `textures` so it is joined first when the batch goes.
     std::unique_ptr<scene::TexturePrefetch> prefetch;
     sim::AssetId next_asset{};
@@ -256,6 +259,7 @@ struct SpacePopulation::ComposeBatch final {
         bool hull{};
     };
     std::vector<UnuploadedBounds> unuploaded_bounds;
+    SurfaceBindPoses surface_poses;
     // Keyed by model path, mesh and submesh: a model shared by placements or
     // hardpoints is uploaded once.
     std::map<std::tuple<std::string, std::uint32_t, std::uint32_t, TeamColour>, std::optional<SurfaceUpload>> uploads;
@@ -771,7 +775,8 @@ const SpacePopulation::SurfaceUpload* SpacePopulation::upload_composed_surface(C
     const auto key = std::make_tuple(path, mesh_index, submesh_index, TeamColour{});
     auto found = uploads.find(key);
     if (found == uploads.end()) {
-        found = uploads.emplace(key, upload_surface(renderer, filesystem, cache, textures, next_asset, path, mesh_index, submesh_index, selector, texture_path, TeamColour{},
+        found = uploads.emplace(key, upload_surface(renderer, filesystem, cache, textures, batch.surface_poses,
+            next_asset, path, mesh_index, submesh_index, selector, texture_path, TeamColour{},
             path + " mesh " + std::to_string(mesh_index) + " submesh " + std::to_string(submesh_index))).first;
     }
     return found->second ? &*found->second : nullptr;
@@ -823,20 +828,13 @@ void SpacePopulation::offer_texture_prefetch(ComposeBatch& batch, const std::siz
         const scene::Placement& placement = scene_->placements[decision.scene_ordinal];
         const auto ship = batch.ship_by_decision[decision_index];
         const bool cloak_ship = ship && options_.placed_ships[*ship].stealth_shell;
-        bool first_upload = true;
         const auto offer = [&](const std::string& path, const scene::TextureProcessing processing) {
-            if (first_upload) batch.textures.plan_use(path, processing, decision_index);
+            batch.textures.plan_use(path, processing, decision_index);
             batch.prefetch->offer(path, decision_index, processing);
         };
         for (const std::size_t index : decision.drawn_surfaces) {
             const scene::Surface& surface = placement.surfaces[index];
-            if (surface.effect_missing) continue;
-            if (cloak_ship && cloak_shell_surface(surface.mesh_name, surface.shader)) continue;
-            // upload_composed_surface shares one upload across placements and
-            // team colours. Later copies never ask for these pixels again.
-            first_upload = batch.planned_surfaces.emplace(
-                placement.model_path, surface.mesh_index, surface.submesh_index).second;
-            if (options_.attract_texture_plan && !first_upload) continue;
+            if (!batch.planned_surfaces.needs_textures(placement.model_path, surface, cloak_ship)) continue;
             std::string texture_path;
             for (const scene::TextureBinding& binding : surface.textures) {
                 if (ieq(binding.parameter, "BaseTexture")) texture_path = binding.resolved;
@@ -919,7 +917,7 @@ void SpacePopulation::keep_unuploaded_bounds(ComposeBatch& batch, scene::VfsAsse
     // The surface's own load steps may run after the cache dropped its raw model pointers: take a held copy, as the upload does.
     const auto loaded = cache.shared_model(model_path);
     if (!loaded) return;
-    const SurfaceUpload extent = measure_surface(*loaded.value(), mesh_index, submesh_index);
+    const SurfaceUpload extent = measure_surface(loaded.value(), mesh_index, submesh_index, &batch.surface_poses);
     if (extent.minimum[0] > extent.maximum[0]) return;  // a surface with no vertices has no extent
     batch.unuploaded_bounds.push_back({*live_ship, local, extent.minimum, extent.maximum, hull});
 }
@@ -1260,7 +1258,7 @@ void SpacePopulation::compose_piece_animation(ComposeContext& context, ComposeBa
     auto& pieces = batch.pieces;
     using Piece = ComposeBatch::Piece;
     if (std::any_of(pieces.begin() + static_cast<std::ptrdiff_t>(first_piece), pieces.end(),
-            [](const Piece& piece) { return piece.upload->pose.has_value(); })) {
+            [](const Piece& piece) { return piece.upload->pose != nullptr; })) {
         const std::string live_clip_path = live_ship ? options_.placed_ships[*live_ship].clip : std::string{};
         // #6554: a SUPER_LASER's attack clip plays over the model's idle clip, which both stay bound.
         const bool clip_over_idle = live_ship && !live_clip_path.empty() && options_.placed_ships[*live_ship].clip_over_idle;
@@ -1687,6 +1685,10 @@ void SpacePopulation::compose_draw_pieces(ComposeContext& context, ComposeBatch&
             core::load_profile::detail_composed(placement.model_path);
             compose_hull_pieces(context, batch, decision, decision_index, placement, model, live_ship, colour, cloak_ship);
         }
+        if (appending && live_ship && renderer.play_uploads()) {
+            prefetch_arrival_hull(options_.placed_ships[*live_ship], std::span(std::as_const(pieces)).subspan(first_piece),
+                [&](const sim::AssetId asset) { renderer.prefetch_textures(std::span(&asset, 1)); });
+        }
         {
             core::load_profile::Scope scope(core::load_profile::Phase::compose_shell);
             compose_shell_pieces(context, batch, decision, placement, model, live_ship, cloak_ship);
@@ -1789,7 +1791,7 @@ bool SpacePopulation::commit_composed_pieces(ComposeContext& context, ComposeBat
         pieces_.push_back({{entity, piece.upload->renderer_asset, source_to_render(piece.source)}, piece.gate,
                            piece.live, piece.local, piece.shield, piece.alternate, piece.cloak, piece.cloak_hidden,
                            piece.blast_charged, piece.colour, piece.colorizable, piece.model_mesh,
-                           piece.upload->pose.has_value(), piece.cloak_shown});
+                           piece.upload->pose != nullptr, piece.cloak_shown});
         if (piece.live && !piece.shield && !piece.cloak && !piece.gate
             && (!piece.alternate || *piece.alternate == 0))
             hull_surface_assets_[*piece.live].push_back(piece.upload->renderer_asset);
