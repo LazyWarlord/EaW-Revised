@@ -200,9 +200,28 @@ int case_galactic_planet_hud_tests() {
         const std::string mod_xml = "<CommandBarComponents><CommandBarComponent Name='synthetic_filter'>"
             "<Type>Button</Type><Group>Filter_Custom</Group><Toggle>True</Toggle>"
             "</CommandBarComponent></CommandBarComponents>";
+        auto filter_record = record;
+        filter_record.layer_id = "custom_filters";
         assert(eawr::data::ui::parse_command_bar_components(std::as_bytes(std::span(mod_xml.data(), mod_xml.size())),
-            record, catalog, diagnostics));
+            filter_record, catalog, diagnostics));
         assert(command_filter_names(catalog) == std::vector<std::string>{"synthetic_filter"});
+        // HCB-67a: the component source survives binding the viewer's ordered mod chain.
+        auto command = *catalog.find("b_option_g");
+        auto notes = std::array{
+            command_control_note(*catalog.find("synthetic_filter"), "Texture", "absent.tga", "unresolved"),
+            command_control_note(command, "Type", command.name, "missing anchor")};
+        assert(notes[1].layer.mod_id == "stock");
+        command.layer_id = "expansion";
+        notes[1] = command_control_note(command, "Type", command.name, "missing anchor");
+        const std::array<std::string, 2> mods{"addon", "custom_filters"};
+        const std::array<std::string, 1> stock{"expansion"};
+        eawr::core::bind_load_note_layers(notes, mods, stock);
+        assert(notes[0].code == "EAWR-LOAD-UI-FILTER" && notes[0].layer.mod_id == filter_record.layer_id
+            && notes[0].layer.chain_position == 1 && notes[0].file == filter_record.canonical_path
+            && notes[0].line == 1 && notes[0].object == "synthetic_filter"
+            && notes[0].tag == "Texture" && notes[0].authored_value == "absent.tga");
+        assert(notes[1].code == "EAWR-LOAD-UI-COMMAND" && notes[1].layer.mod_id == "stock"
+            && !notes[1].layer.chain_position);
         const auto missing = unresolved_ui_texture_note("i_radar_view.tga");
         assert(missing.code == "EAWR-LOAD-UI-TEXTURE" && missing.object == "i_radar_view.tga"
             && missing.authored_value == "i_radar_view.tga" && missing.action == eawr::core::LoadAction::runtime_degraded
@@ -221,6 +240,16 @@ int case_galactic_planet_hud_tests() {
         const auto from_mod = unresolved_ui_texture_note("mod_scroll.TGA", catalog);
         assert(from_mod.layer.mod_id == "synthetic_mod" && from_mod.file == "data/xml/mod_bar.xml" && from_mod.line == 5
             && from_mod.tag == "Icon_Texture_Name" && from_mod.object == "mod_scroll.TGA" && from_mod.code == missing.code);
+        // HCB-66a: a model can use the same filename as an unrelated XML control.
+        eawr::vfs::AssetRecord mesh;
+        mesh.canonical_path = "data/art/models/console.alo";
+        mesh.layer_id = "synthetic_mesh";
+        const auto absent = unresolved_shell_texture_note("mod_scroll.TGA", mesh, false);
+        assert(absent.file == mesh.canonical_path && absent.layer.mod_id == mesh.layer_id && !absent.line
+            && absent.tag == "BaseTexture" && absent.authored_value == "mod_scroll.TGA"
+            && absent.effective_value == "placeholder" && absent.code == missing.code);
+        const auto unreadable = unresolved_shell_texture_note("mod_scroll.TGA", mesh, true);
+        assert(unreadable.message != absent.message && unreadable.effective_value == absent.effective_value);
         assert(unresolved_ui_texture_note("i_radar_view.tga", catalog) == missing); // no component lists it
         assert(unresolved_ui_texture_note("mod_scroll.tga", catalog, "b_Create_00").layer.mod_id == "stock");
         assert(unresolved_ui_texture_note("mod_scroll.tga", catalog, "SYNTHETIC_scroll").layer.mod_id == "synthetic_mod");

@@ -62,6 +62,14 @@
   may author a disc with buttons around its rim; the disc's bounding square covered most of each of them, and the
   radar took their clicks. Where a mesh of the radar and one of a button do overlap, the button built first stays below
   the radar as before; the original's order there is not read.
+- **HCB-66a.** When a decorative galactic shell mesh needs a placeholder, the viewer's
+  load note identifies the model that supplied its `BaseTexture` and the model's layer.
+  It distinguishes missing art from a selected texture that failed to load. A shared
+  texture reports its first requester. Unknown model sources keep the general lookup.
+  In a mounted mod the market and corruption backdrops both named unavailable textures
+  in their models. The viewer reported both as stock. The `galactic_planet_hud_contracts`
+  fixture also checks a filename shared with an unrelated XML control. These diagnostics
+  are project policy. Retail handling of missing art is unverified.
 - **HCB-67:** The galactic command bar also builds mod-authored filter buttons: a
   `Button` component in a `Filter_*` group other than `Filter_Tab_*`. The control is placed
   from its shell anchor and takes its textures, tooltip, `Toggle`, `Disabled` and `Hidden`
@@ -76,6 +84,12 @@
   notes are still published once at build time for a missing anchor or an unresolved texture. A filter's
   pressed state is not reset on planet change, as for the stock `b_filters` toggles.
   Evidence: mod command-bar XML, synthetic contract in `galactic_planet_hud_contracts`.
+- **HCB-67a.** Command and filter build warnings use the effective component's source
+  layer, file and line. A mounted mod's unresolved filter texture produced a texture
+  warning for the mod and a filter warning for stock, both from the same component.
+  The synthetic `galactic_planet_hud_contracts` case checks a mod filter, a stock command
+  and an unspecified source. Layer attribution is a viewer diagnostic policy. Retail
+  warning behavior is unverified.
 - **HCB-68 (legacy EAWR-5857):** Story clicks and forced clicks, generic over any authored control (WST-37/75). A click on
   any command-bar control, stock or authored, is sent as a `GuiClick` when a `STORY_CLICK_GUI` event of the loaded plots
   names the component (any sub-plot, owner or state; a campaign whose plots name no control sends no click command). A

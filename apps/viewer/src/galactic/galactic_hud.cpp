@@ -997,7 +997,8 @@ Ref<Texture2D> GalacticMode::State::missing_shell_texture() {
     return shell_placeholder;
 }
 
-Ref<Texture2D> GalacticMode::State::shell_texture(const std::string_view name, const bool standalone_first) {
+Ref<Texture2D> GalacticMode::State::shell_texture(const std::string_view name, const bool standalone_first,
+    const std::string_view model) {
     const auto key = std::make_pair(std::string(name), standalone_first);
     if (const auto found = shell_texture_cache.find(key); found != shell_texture_cache.end()) return found->second;
     const auto slot = presentation::ui::resolve_ui_texture(name, command_atlas ? &command_atlas->directory : nullptr,
@@ -1005,7 +1006,15 @@ Ref<Texture2D> GalacticMode::State::shell_texture(const std::string_view name, c
     auto texture = command_textures->texture(slot, 1.0, 1.0);
     if (texture.is_null()) {
         UtilityFunctions::push_warning(String::utf8(("unresolved mounted UI texture: " + std::string(name)).c_str()));
-        pending_texture_notes.push_back(galactic_view::unresolved_ui_texture_note(name, command_catalog));
+        const auto note = [&] {
+            if (!model.empty()) {
+                if (const auto source = filesystem->stat(model))
+                    return galactic_view::unresolved_shell_texture_note(name, source.value(),
+                        slot.origin != presentation::ui::TextureOrigin::missing);
+            }
+            return galactic_view::unresolved_ui_texture_note(name, command_catalog);
+        };
+        pending_texture_notes.push_back(note());
         texture = missing_shell_texture();
     }
     shell_texture_cache.emplace(key, texture);
@@ -1982,7 +1991,7 @@ bool GalacticMode::State::build_command_bar_shell() {
         UtilityFunctions::push_warning(String::utf8(summary.c_str()));
     }
     for (const auto& mesh : look.meshes) {
-        setup.meshes.push_back({mesh.blend, shell_texture(mesh.texture), mesh.triangles, {}, mesh.uv_scroll_rate});
+        setup.meshes.push_back({mesh.blend, shell_texture(mesh.texture, true, look.model), mesh.triangles, {}, mesh.uv_scroll_rate});
     }
     command_meshes = setup.meshes.size();
     command_mesh_names.clear();
@@ -2105,14 +2114,7 @@ void GalacticMode::State::setup_command_art(EawrHudButton& button, const data::u
 void GalacticMode::State::build_command_controls(const std::vector<std::string>& names, const std::set<std::string>& story_controls,
         const data::ui::TextDatabase* text, const bool first_build) {
     std::vector<core::LoadNote> notes;
-    const auto note = [&](const data::ui::CommandBarComponent& component, std::string tag, std::string value,
-                          std::string message) {
-        core::LoadNote entry; entry.code = galactic_view::command_menu_action(component.name) == galactic_view::CommandMenuAction::none
-            ? "EAWR-LOAD-UI-FILTER" : "EAWR-LOAD-UI-COMMAND"; entry.file = component.logical_path;
-        entry.line = component.line; entry.object = component.name; entry.tag = std::move(tag);
-        entry.authored_value = std::move(value); entry.action = core::LoadAction::runtime_degraded;
-        entry.message = std::move(message); notes.push_back(std::move(entry));
-    };
+    using galactic_view::command_control_note;
     for (const auto& name : names) {
         const auto* component = command_catalog.find(name);
         if (!component) continue;
@@ -2121,9 +2123,9 @@ void GalacticMode::State::build_command_controls(const std::vector<std::string>&
         const bool authored = filter || menu != galactic_view::CommandMenuAction::none
             || story_controls.contains(name); // state and flags come from the component
         if (!command_anchors.find(name)) {
-            if (filter) note(*component, "Group", name, "Filter button has no shell anchor");
+            if (filter) notes.push_back(command_control_note(*component, "Group", name, "Filter button has no shell anchor"));
             else if (menu != galactic_view::CommandMenuAction::none)
-                note(*component, "Type", name, "Command button has no shell anchor");
+                notes.push_back(command_control_note(*component, "Type", name, "Command button has no shell anchor"));
             continue;
         }
         auto* button = memnew(EawrHudButton);
@@ -2158,11 +2160,11 @@ void GalacticMode::State::build_command_controls(const std::vector<std::string>&
             const auto token = command_bar_token(*component, field);
             const auto resolved = command_texture(token);
             if (filter && !token.empty() && resolved.is_null())
-                note(*component, "Texture", token, "Filter button texture is unresolved");
+                notes.push_back(command_control_note(*component, "Texture", token, "Filter button texture is unresolved"));
             return resolved;
         };
         if (filter && command_bar_token(*component, data::ui::Field::icon_texture_name).empty())
-            note(*component, "Icon_Texture_Name", {}, "Filter button has no authored icon texture");
+            notes.push_back(command_control_note(*component, "Icon_Texture_Name", {}, "Filter button has no authored icon texture"));
         setup_command_art(*button, *component, texture);
         // WST-144: a flash without art of its own draws the selected art, else the icon.
         auto flash = texture(data::ui::Field::flash_texture_name);
