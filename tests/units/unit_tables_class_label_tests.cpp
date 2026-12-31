@@ -7,7 +7,9 @@
 #include "eawr/skirmish/start.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <string>
+#include <utility>
 
 namespace unit_tables_test_support {
 namespace {
@@ -76,7 +78,9 @@ void hero_type_scripts() {
         const auto body = index(id);
         expect(body < units.size() && units[body].lua_script == "Mod_Hero_Script" && units[body].named_hero, "HA-03: scripted hero " + id);
         if (body >= units.size()) continue;
-        units[squadron].members.front().craft_index = body;
+        expect(std::in_range<std::uint32_t>(body), "HA-03: the fixture index fits the craft table");
+        if (!std::in_range<std::uint32_t>(body)) return;
+        units[squadron].members.front().craft_index = static_cast<std::uint32_t>(body);
         units[frigate].company_members.assign(1, {});
         units[frigate].company_members.front().type = id;
         units[frigate].company_members.front().named_hero = true;

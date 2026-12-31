@@ -499,7 +499,7 @@ void released_reservations() {
         const auto active = [&](std::uint64_t id) {
             return std::any_of(player.active.begin(), player.active.end(), [&](const auto& entry) { return entry.id == id; });
         };
-        const auto failures = [&](const std::string& name, std::uint64_t target) {
+        const auto activation_failures = [&](const std::string& name, std::uint64_t target) {
             const auto found = player.activations.find({name, target});
             return found == player.activations.end() ? 0 : std::count_if(found->second.entries.begin(), found->second.entries.end(),
                 [](const auto& entry) { return !entry.first; });
@@ -507,14 +507,14 @@ void released_reservations() {
         if (holder_kept) {
             expect(active(1) && engine.plan(1) != nullptr && player.assigned.contains(10) && player.reserved.at(10) == 1,
                 "GS-31: a goal kept above the candidates takes its units back first");
-            expect(!active(2) && failures("COMPETITOR", 0) == 2,
+            expect(!active(2) && activation_failures("COMPETITOR", 0) == 2,
                 "GS-31: the candidate then fails its activation check on the kept goal's unit, in pass 1 and in pass 2");
         } else {
             expect(active(2) && player.reserved.at(10) == 2,
                 "GS-31: a higher candidate's activation claims a unit of a released, lower goal");
             expect(!active(1) && engine.plan(1) == nullptr && !player.assigned.contains(10),
                 "GS-31: the released goal that lost its unit ends and frees its TaskForce");
-            expect(failures("RETAINED", 1) == 2,
+            expect(activation_failures("RETAINED", 1) == 2,
                 "GS-31: losing the unit is an activation failure in pass 1 and again in pass 2");
         }
     }
@@ -835,7 +835,7 @@ void selection_team_starts() {
 // ANOTHER team (the fighters) still lacks its minimum; a Frigate team with a minimum of 1 is wanted.
 void selection_escort_team_needs() {
     World world;
-    const auto add_type = [&](eawr::sim::tactical::TypeId id, const char* name, std::uint64_t bits, double power) {
+    const auto add_type = [&](eawr::sim::tactical::TypeId id, const char* name, std::uint64_t bits, std::int64_t power) {
         auto type = world.host->setup.content.types.front();
         type.type_id = id;
         type.name = name;
@@ -898,7 +898,7 @@ void selection_escort_team_needs() {
 // a whole category ends the selection, and a damaged free-store unit counts at its health share.
 void selection_contrast_cover() {
     World world;
-    const auto add_type = [&](eawr::sim::tactical::TypeId id, const char* name, std::uint64_t bits, double power) {
+    const auto add_type = [&](eawr::sim::tactical::TypeId id, const char* name, std::uint64_t bits, std::int64_t power) {
         auto type = world.host->setup.content.types.front();
         type.type_id = id;
         type.name = name;
@@ -4541,7 +4541,7 @@ void threat_decay_constant() {
 // GS-31 (debug build; retail bench kp-retail6, Kessel piracy): a goal whose activation check failed stays failed for the pass.
 // The pad's goal can fail its check because the drawn start leaves the main group empty (PL-34); pass 2 then draws it again.
 void activation_failure_holds() {
-    struct Outcome { bool active{}; long failures{}; };
+    struct Outcome { bool active{}; std::ptrdiff_t failures{}; };
     // `next`: a second pass with a new proposal of the goal, the player's draws from that seed.
     const auto run = [](const std::uint32_t seed, const std::optional<std::uint32_t> next = std::nullopt) {
         PadWorld pad;
