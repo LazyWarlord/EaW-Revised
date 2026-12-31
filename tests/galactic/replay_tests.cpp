@@ -345,7 +345,7 @@ void refusals() {
     expect(parse_fails(patched(8, galactic::galactic_replay_format_version + 1), codes::replay_version),
         "unknown format version: EAWR-SIM-0511");
     expect(parse_fails(patched(12, 9), codes::replay_version), "another rules version: EAWR-SIM-0511");
-    expect(parse_fails(patched(10, 64), codes::replay_malformed), "unknown header flags: EAWR-SIM-0510");
+    expect(parse_fails(patched(10, 128), codes::replay_malformed), "unknown header flags: EAWR-SIM-0510");
     expect(parse_fails(patched(10, 8), codes::replay_malformed), "networked bit without explicit transport is refused");
     for (const bool networked : {false, true}) {
         auto choice = replay; choice.setup.networked_transport = networked;
@@ -379,6 +379,16 @@ void refusals() {
         expect(parsed.setup.untagged_story_events && !galactic::parse_replay(good).value().setup.untagged_story_events,
             "the story-event rule survives the replay codec; an absent flag is off");
         expect(galactic::write_replay(parsed).value() == flagged, "a replay with the story-event rule is byte canonical");
+    }
+    {   // Header bit 6 enables space fleet grouping. Older recordings keep it off.
+        auto grouped = replay;
+        grouped.setup.space_fleet_grouping = true;
+        const auto bytes = galactic::write_replay(grouped).value();
+        expect(bytes == patched(10, good[10] | 64), "fleet grouping changes only its header bit");
+        const auto parsed = galactic::parse_replay(bytes).value();
+        expect(parsed.setup.space_fleet_grouping && !galactic::parse_replay(good).value().setup.space_fleet_grouping,
+            "fleet grouping survives the replay codec and defaults to off");
+        expect(galactic::write_replay(parsed).value() == bytes, "a grouped replay is byte canonical");
     }
     // Header: magic 8, version 2, flags 2, rules 4, identities 64, seed 8, final tick 8 = 96.
     expect(parse_fails(patched(96, 0xff), codes::replay_malformed), "a hostile player count: EAWR-SIM-0510");
