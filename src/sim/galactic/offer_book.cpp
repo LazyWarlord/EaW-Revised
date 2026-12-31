@@ -143,6 +143,7 @@ std::shared_ptr<const ProductionOfferBook> make_offer_book(OfferBookInputs input
     {
         // The assembled column belongs to the newest key; a book of another key no longer shares it, so the cache stops pinning it.
         const std::lock_guard lock(cache->mutex);
+        ++cache->work.books_built;
         if (cache->all_key != inputs.key) { cache->all_key.reset(); cache->all_rows.reset(); }
     }
     return std::make_shared<const LiveOfferBook>(std::move(inputs), std::move(cache));

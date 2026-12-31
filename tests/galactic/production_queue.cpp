@@ -319,23 +319,32 @@ void offer_projection() {
         // snapshot and for the seat's view of it; a change under the pause (here a purchase) names itself once.
         eawr::platform::ThreadWorkerAdapter pool(1);
         auto game = take(galactic::GalacticSession::create(config));
+        game.set_hash_verification(true);
         submit(game, {{0, {1}, 1}, galactic::PauseGalaxy{}});
         (void)take(game.step(pool));
         auto shown = game.snapshot();
         auto seen = game.view_snapshot({1});
         const auto idle = [&](const std::string& label) {
+            const auto books = shown->production_offer_work().books_built;
             for (int i = 0; i < 3; ++i) {
                 (void)take(game.step(pool));
                 const auto own = game.snapshot()->display_change_since(*shown);
                 const auto view = game.view_snapshot({1})->display_change_since(*seen);
                 expect(own.empty() && view.empty(), label + ": " + std::string(own) + " / " + std::string(view));
+                expect(game.snapshot()->production_offer_work().books_built == books,
+                    "a clock-only publication reuses the existing offer book");
             }
         };
         idle("an idle paused galaxy shows nothing new");
+        const auto before = shown->production_offer_work().books_built;
         submit(game, buy(game.completed_tick(), 2, 1, 1000, galactic::ProductionDomain::ground));
         (void)take(game.step(pool));
         expect(!game.snapshot()->display_change_since(*shown).empty()
             && !game.view_snapshot({1})->display_change_since(*seen).empty(), "a purchase under the pause shows");
+        expect(game.snapshot()->production_offer_work().books_built > before
+            && game.snapshot()->production_offers_for(1).rows.front().already_in_production
+            && !shown->production_offers_for(1).rows.front().already_in_production,
+            "a paused purchase refreshes the menu without changing the previous publication");
         shown = game.snapshot();
         seen = game.view_snapshot({1});
         idle("and nothing new follows it");
@@ -443,6 +452,15 @@ void offer_projection() {
             && game.view_snapshot({2})->production_offers().data() == guest->production_offers().data()
             && game.snapshot()->sha256() == canonical,
             "alternating menu queries reuse player caches without changing canonical state");
+        // The first world step consumes the setup's dirty flags. Each seat can now retain its own book.
+        eawr::sim::InlineExecutor executor;
+        game.set_hash_verification(true);
+        (void)take(game.step(executor));
+        const auto host_books = game.view_snapshot({1})->production_offer_work().books_built;
+        const auto guest_books = game.view_snapshot({2})->production_offer_work().books_built;
+        expect(game.view_snapshot({1})->production_offer_work().books_built == host_books
+            && game.view_snapshot({2})->production_offer_work().books_built == guest_books,
+            "repeated seat views skip gathering unchanged offer inputs independently");
     }
     {
         auto active = config;

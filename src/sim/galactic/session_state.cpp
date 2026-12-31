@@ -751,14 +751,23 @@ std::shared_ptr<const GalacticSnapshot> GalacticSession::Impl::make_snapshot(std
     }
     share(rows.player_economy, keys[5], generation(StateSection::players), [&] { return economy; });
     share(rows.economy_corruption, keys[10], generation(StateSection::economy_corruption), [&] { return economy_corruption; });
-    if (!lean || !published_offer_book) {
+    // An idle pause still publishes a new clock. Reuse the book when all its immutable columns, the two
+    // non-column providers (income reductions and corruption unlocks) and the scalar inputs are unchanged.
+    // Lean publications keep the previous full book and must never advance its source generations.
+    OfferSources sources{view_player, published_production_generation, observer_projection_generation, keys[0], keys[1],
+        keys[5], keys[10], income_input_generation, ability_input_generation, next_id, live_object_count, {}};
+    if (setup.census && (!lean || !published_offer_book)) {
+        const auto total = std::find_if(population.begin(), population.end(), [&](const auto& row) { return row.player == view_player; });
+        if (total != population.end()) sources.total = *total;
+    }
+    if (!published_offer_book || (!lean && cache.offer_sources != sources)) {
         auto offer_inputs = production_offer_inputs(observations_for_offers, live_fleets, current_planets, view_player);
         std::optional<gc_profile::Scope> offer_step(std::in_place, gc_profile::Phase::off_compare);
         const bool offers_stale = !published_offer_book || !published_offer_key || *published_offer_key != offer_inputs;
         offer_step.emplace(gc_profile::Phase::off_rebuild);
         // Equal inputs keep the key (so the rows evaluated and the full column assembled under it stay shared); the book is
         // always one over this publication's own columns, so no publication holds an older copy of the production state.
-        auto key = offers_stale ? std::make_shared<const ProductionOfferKey>(offer_inputs) : published_offer_key;
+        auto key = offers_stale ? std::make_shared<const ProductionOfferKey>(std::move(offer_inputs)) : published_offer_key;
         OfferBookInputs book;
         book.local = view_player; book.key = key;
         book.production = published_production; book.economy = rows.player_economy;
@@ -770,10 +779,7 @@ std::shared_ptr<const GalacticSnapshot> GalacticSession::Impl::make_snapshot(std
             book.basis = shared_offer_basis;
         }
         book.census = setup.census.has_value();
-        if (setup.census) {
-            const auto total = std::find_if(population.begin(), population.end(), [&](const auto& row) { return row.player == view_player; });
-            if (total != population.end()) book.total = *total;
-        }
+        book.total = sources.total;
         book.next_id = next_id; book.live_object_count = live_object_count;
         auto fresh = make_offer_book(std::move(book), cache.offer_row_cache);
         if (verify_cached_hash) {
@@ -787,7 +793,15 @@ std::shared_ptr<const GalacticSnapshot> GalacticSession::Impl::make_snapshot(std
         }
         published_offer_book = std::move(fresh);
         published_offer_key = std::move(key);
+        cache.offer_sources = sources;
         if (offers_stale) ++production_offer_rebuilds;
+    } else if (!lean && verify_cached_hash) {
+        const auto checked = production_offer_inputs(observations_for_offers, live_fleets, current_planets, view_player);
+        if (checked != *published_offer_key || (income && *shared_offer_basis != live_income_inputs().offers))
+            throw std::runtime_error("galactic retained offer inputs differ from the live state");
+        const auto expected = observed_production_offers(checked, live_fleets, offer_workers, view_player);
+        if (!std::ranges::equal(published_offer_book->all(), expected))
+            throw std::runtime_error("galactic retained offer book differs from an independent recomputation");
     }
     const auto offers = published_offer_book;
     (void)actor_inputs();

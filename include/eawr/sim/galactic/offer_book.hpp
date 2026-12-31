@@ -22,6 +22,7 @@ struct ProductionOfferWork {
     std::uint64_t rows_evaluated{};      // rows computed for them
     std::uint64_t producers_reused{};    // lookups answered by rows of an earlier publication with equal inputs
     std::uint64_t all_rows_built{};      // times the full row column was assembled
+    std::uint64_t books_built{};         // publications that gathered the admission inputs and built a new book
 };
 
 // The production-offer rows of one publication (#9774 part 2). A publication carries the immutable inputs the admission

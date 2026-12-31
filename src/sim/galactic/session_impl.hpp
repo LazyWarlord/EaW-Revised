@@ -670,6 +670,16 @@ public:
     mutable std::shared_ptr<const EconomyInputGeneration> economy_input_generation =
         std::make_shared<const EconomyInputGeneration>();
     mutable std::shared_ptr<const EconomyInputGeneration> published_economy_input_generation;
+    // Sources read by production_offer_inputs and the lazy book. Only identical publications take this shortcut.
+    // When any source moves, the exact admission key can still retain individual producers (e.g. queue countdowns).
+    struct OfferSources {
+        PlayerId player{};
+        std::uint64_t production{}, observations{}, fleets{}, planets{}, accounts{}, corruption{}, income{}, abilities{};
+        EntityId next{};
+        std::size_t live{};
+        std::optional<PopulationTotal> total;
+        friend bool operator==(const OfferSources&, const OfferSources&) = default;
+    };
     struct ViewPublicationCache {
         std::shared_ptr<const HistorySnapshot> history;
         std::array<std::uint64_t, 2> history_key{std::numeric_limits<std::uint64_t>::max(), 0};
@@ -677,6 +687,7 @@ public:
         // The offer rows of this view: the book of the newest publication whose inputs changed, the key it was built for,
         // and the per-producer rows every publication of the view shares.
         std::shared_ptr<const ProductionOfferBook> published_offer_book;
+        OfferSources offer_sources;
         std::shared_ptr<const ProductionOfferKey> published_offer_key;
         std::shared_ptr<OfferRowCache> offer_row_cache = std::make_shared<OfferRowCache>();
         std::shared_ptr<const std::vector<ObservedPlanet>> observer_projection;
