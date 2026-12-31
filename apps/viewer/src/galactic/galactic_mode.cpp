@@ -769,11 +769,11 @@ void GalacticMode::State::sync_net_perf(const double delta) {
 void GalacticMode::State::sync_perf_overlay() {
     if (perf != nullptr) perf->set_network(net_report);
     // #8058 P4: the diagnostics hub runs only while the overlay is shown (or a recorded run asks for it).
-    DiagHubHost& host = DiagHubHost::instance();
-    host.request(DiagOwner::galactic, core::perf_diag::Consumer::overlay, perf != nullptr && perf->shown());
+    DiagHubHost& diagnostics = DiagHubHost::instance();
+    diagnostics.request(DiagOwner::galactic, core::perf_diag::Consumer::overlay, perf != nullptr && perf->shown());
     diag_binding.sync(game ? &game->perf_feed() : nullptr, "galactic");
-    host.pump();
-    if (perf != nullptr) perf->set_diag(perf->shown() ? &host.hub().view() : nullptr);
+    diagnostics.pump();
+    if (perf != nullptr) perf->set_diag(perf->shown() ? &diagnostics.hub().view() : nullptr);
     if (perf == nullptr || !perf->shown()) return;
     // #6846: what the session has degraded so far, read once a second (a copy under the ledger's short lock).
     if (const auto now = std::chrono::steady_clock::now(); now - perf_degradation_at >= std::chrono::seconds(1)) {
@@ -1160,7 +1160,7 @@ void GalacticMode::State::apply_selection(const galactic_view::SelectionEffects&
     if (effects.changed) {
         selected_planet = map_input.selected;
         ++selection_invalidations; // WGUI-48: invalidate display/build choices before refresh.
-        selected_hud = {};
+        selected_hud.replace({}, hud_card_revision);
         selected_hud.space_tab = production_tabs.space(); // the panel the player last chose, also after a cleared selection (#6937)
         if (effects.sound && audio) audio->ui_sound(galactic_view::planet_select_cue); // #5503
         update_hud(); // Name/cursor producers remain the HUD presentation seam.
@@ -1231,7 +1231,7 @@ const galactic_view::PlanetView* GalacticMode::State::picked_planet(const float 
     return best;
 }
 
-bool GalacticMode::State::merge_home_fleets(const std::uint32_t planet) {
+bool GalacticMode::State::merge_home_fleets(const galactic_view::ObjectId planet) {
     if (!game || !galaxy || tactical || !displayed_snapshot) return false;
     auto orders = galactic_view::home_fleet_merges(*displayed_snapshot, galaxy->local.player, planet);
     for (auto& order : orders) game->submit(platform::LiveGameOrder{sim::SeatId{galaxy->local.seat}, std::move(order), {}});
@@ -1250,8 +1250,8 @@ void GalacticMode::State::apply_camera() {
     }
     // #4440: one authored zoom cue per accepted planet zoom flight, in either direction, whichever input started it
     // (wheel, command-bar zoom button, toggle, key): the flight counter keeps them from double-dispatching.
-    if (const auto flights = seat_flight().zoom_flights(); flights != cued_zoom_flights) {
-        cued_zoom_flights = flights;
+    if (const auto zoom_count = seat_flight().zoom_flights(); zoom_count != cued_zoom_flights) {
+        cued_zoom_flights = zoom_count;
         if (audio) audio->ui_sound(galactic_view::planet_zoom_cue);
         // WGM-217: zooming into a planet merges the local fleets of its first orbit slot, whichever input started the zoom.
         if (seat_flight().state() == galactic_view::CameraState::inward)
@@ -2675,18 +2675,18 @@ std::optional<int> GalacticMode::process(const double delta) {
             if (pan_locked || state.tour) {
                 state.strategic_scroll_state = {};
             } else {
-                presentation::camera::StrategicScrollInput input;
-                input.cursor_x = pointer_x;
-                input.cursor_y = pointer_y;
-                input.width = static_cast<float>(state.camera.width);
-                input.height = static_cast<float>(state.camera.height);
-                input.pointer_scroll = pointer_scroll;
-                input.fullscreen = saved && !saved->video.windowed;
-                input.key_right = right > 0.0F ? 1 : (right < 0.0F ? -1 : 0);
-                input.key_forward = forward > 0.0F ? 1 : (forward < 0.0F ? -1 : 0);
-                input.profile_scale = saved ? saved->gameplay.scroll_speed() : 1.0;
-                input.delta_seconds = delta;
-                const auto step = presentation::camera::strategic_scroll_step(*state.strategic_scroll_constants, input,
+                presentation::camera::StrategicScrollInput scroll_input;
+                scroll_input.cursor_x = pointer_x;
+                scroll_input.cursor_y = pointer_y;
+                scroll_input.width = static_cast<float>(state.camera.width);
+                scroll_input.height = static_cast<float>(state.camera.height);
+                scroll_input.pointer_scroll = pointer_scroll;
+                scroll_input.fullscreen = saved && !saved->video.windowed;
+                scroll_input.key_right = right > 0.0F ? 1 : (right < 0.0F ? -1 : 0);
+                scroll_input.key_forward = forward > 0.0F ? 1 : (forward < 0.0F ? -1 : 0);
+                scroll_input.profile_scale = saved ? saved->gameplay.scroll_speed() : 1.0;
+                scroll_input.delta_seconds = delta;
+                const auto step = presentation::camera::strategic_scroll_step(*state.strategic_scroll_constants, scroll_input,
                     state.strategic_scroll_state);
                 if (step.right != 0.0 || step.forward != 0.0)
                     state.seat_flight().pan(*state.galaxy, static_cast<float>(step.right), -static_cast<float>(step.forward));

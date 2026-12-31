@@ -588,6 +588,55 @@ int case_galactic_planet_hud_tests() {
         assert(planet_hud_view(&facts, true, 3, 2).choices.empty());
     }
     {
+        // WGUI-91/170, GHUD-S90: compare the early offer cut with projecting every row, including locked queue entries.
+        namespace gc = eawr::sim::galactic;
+        using Admission = gc::ProductionAdmission;
+        PlanetHudFacts full;
+        full.discovered = full.locally_controlled = full.surface_accessible = true;
+        full.ground_queue = full.space_queue = std::vector<ProductionItem>{};
+        full.maximum_queue = 1;
+        auto compact = full;
+        for (unsigned mask = 0; mask < 64; ++mask) {
+            gc::ObservedProductionOffer row;
+            row.type = mask + 1;
+            row.current = (mask & 1) != 0;
+            row.already_in_production = (mask & 2) != 0;
+            row.admission = mask & 4 ? Admission::locked : Admission::allowed;
+            row.capability = mask & 8 ? Admission::locked : Admission::allowed;
+            row.domain = mask & 16 ? gc::ProductionDomain::space : gc::ProductionDomain::ground;
+            auto choice = production_choice_facts(row);
+            choice.type = "Choice_" + std::to_string(mask);
+            choice.gui_row = mask % 3;
+            choice.build_tab = (mask & 32) != 0;
+            full.choices.push_back(choice);
+            if (production_card_candidate(row) && choice.build_tab) compact.choices.push_back(choice);
+        }
+        assert(compact.choices.size() == 18);
+        for (const bool space : {false, true})
+            assert(planet_hud_view(&compact, space, 1, 1) == planet_hud_view(&full, space, 1, 1));
+
+        PlanetHudView shown;
+        std::uint64_t revision{};
+        const auto refresh = [&](bool space) {
+            const auto changed = shown.replace(planet_hud_view(&compact, space, 1, 1), revision);
+            assert(shown == planet_hud_view(&full, space, 1, 1));
+            return changed;
+        };
+        assert(refresh(false) && revision == 1);
+        assert(!refresh(false) && revision == 1); // paused, no interaction
+        full.visible_income = compact.visible_income = 12;
+        assert(refresh(false) && revision == 1); // labels only
+        assert(refresh(true) && revision == 2); // tab change without another publication
+        full.space_queue->emplace_back();
+        compact.space_queue = full.space_queue;
+        assert(refresh(true) && revision == 3); // full queue disables cards
+        full.space_queue->front().progress_percent = 25;
+        compact.space_queue = full.space_queue;
+        assert(refresh(true) && revision == 3); // countdown only
+        full.locally_controlled = compact.locally_controlled = false;
+        assert(refresh(true) && revision == 4 && shown.choices.empty());
+    }
+    {
         // docs/ui/tray-lua-api.md: EawrTray.Hide_Types leaves types off the view. Hiding every card keeps has_choices
         // (the tray's handle); no hidden list leaves the view as it was.
         PlanetHudFacts facts;
@@ -608,6 +657,15 @@ int case_galactic_planet_hud_tests() {
         const auto emptied = planet_hud_view(&facts, false, 0, 0, &all);
         assert(emptied.has_choices && emptied.choices.empty() && !(emptied == narrowed));
         assert(!planet_hud_view(nullptr, false, 0, 0, &all).has_choices);
+        auto retained = plain;
+        std::uint64_t revision{};
+        assert(retained.replace(narrowed, revision) && revision == 1);
+        assert(retained.replace(emptied, revision) && revision == 2);
+        assert(retained.replace({}, revision) && revision == 3); // the last script-hidden card loses its handle
+        assert(retained.replace(plain, revision) && revision == 4);
+        auto repriced = plain;
+        repriced.choices.front().price = eawr::sim::math::Fixed::from_raw(1);
+        assert(retained.replace(repriced, revision) && revision == 5);
     }
     {
     eawr::sim::galactic::ObservedPlanet observation;

@@ -98,6 +98,7 @@ private:
 
     // What the last layout was made from; an unchanged key and choice list leave the controls as they are.
     struct LayoutKey final {
+        std::uint64_t card_revision{};
         std::uint64_t planet{};
         bool space_tab{};
         float ui{};
@@ -108,8 +109,9 @@ private:
         friend bool operator==(const LayoutKey&, const LayoutKey&) = default;
     };
 
-    // What the handle was last made from; with an unchanged key and choice list the handle and bar box stay as they are.
+    // The bar compares the cards once when it updates the view. Both keys use that revision even under pause.
     struct HandleKey final {
+        std::uint64_t card_revision{};
         std::uint64_t planet{};
         bool space_tab{};
         float ui{};
@@ -315,10 +317,8 @@ private:
     float border_{}, foot_{}, normal_width_{}, max_width_{}, full_width_{}, strip_height_{}, riding_dy_{}, planet_info_lift_{};
     std::optional<LayoutKey> shown_key_;
     std::optional<HandleKey> handle_key_;
-    std::vector<viewer::galactic::BuildChoiceComponent> handle_choices_;
     std::optional<godot::Rect2> bar_;
     std::optional<std::pair<std::uint64_t, std::size_t>> lost_reported_;
-    std::vector<viewer::galactic::BuildChoiceComponent> shown_choices_;
 };
 
 } // namespace eawr::presentation::godot_backend

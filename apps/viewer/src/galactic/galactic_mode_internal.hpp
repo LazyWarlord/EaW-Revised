@@ -685,7 +685,7 @@ struct GalacticMode::State final {
         friend bool operator==(const HudCommandKey&, const HudCommandKey&) = default;
     };
     std::optional<HudCommandKey> hud_command_key;
-    std::uint64_t hud_economy_revision{}, hud_view_revision{};
+    std::uint64_t hud_economy_revision{}, hud_view_revision{}, hud_card_revision{};
     std::uint64_t hud_view_fact_revision{}, hud_view_rebuilds{};
     struct HudLabelKey final {
         std::shared_ptr<const sim::galactic::GalacticSnapshot> publication;
@@ -1238,7 +1238,7 @@ struct GalacticMode::State final {
     void write_corruption_report(std::ostream&) const;
     void update_radar_hud();
     [[nodiscard]] bool request_hud_zoom(bool inward, bool toggle = false);
-    bool merge_home_fleets(std::uint32_t planet); // WGM-217; true when merge orders were submitted
+    bool merge_home_fleets(galactic_view::ObjectId planet); // WGM-217; true when merge orders were submitted
     [[nodiscard]] bool request_radar_position(galactic_view::PointerPoint point, float width, float height);
     void update_radar_blips(std::size_t index, godot::Vector2 size, double placement_scale);
     void write_radar_report(std::ostream& output) const;

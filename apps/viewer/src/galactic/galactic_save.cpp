@@ -351,7 +351,8 @@ bool GalacticSaveControls::accept_loaded(std::unique_ptr<platform::PreparedLiveR
     state_.briefing_conflict = hints.briefing; state_.briefing_done = hints.briefing_done;
     state_.restored_battle_view = hints.battle;
     state_.fleet_gui_indices = hints.fleet_indices; state_.fleet_layout_dirty = true;
-    state_.map_input.selected = hints.selected; state_.selected_planet = hints.selected; state_.selected_hud = {};
+    state_.map_input.selected = hints.selected; state_.selected_planet = hints.selected;
+    state_.selected_hud.replace({}, state_.hud_card_revision);
     state_.held.clear(); state_.orbiting = false; state_.scrolling = false; state_.scroll_hold.end();
     state_.displayed_snapshot.reset(); state_.published_snapshot.reset(); state_.unchanged_snapshot.reset(); state_.snapshot_events.clear(); state_.pause_guard = {}; state_.player_pause = {}; state_.speed_guard.reset();
     state_.corruption_visuals.reset(); state_.corruption_publication.reset();

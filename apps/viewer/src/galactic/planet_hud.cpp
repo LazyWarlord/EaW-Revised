@@ -22,13 +22,17 @@
 #endif
 
 namespace eawr::viewer::galactic {
+bool production_card_candidate(const sim::galactic::ObservedProductionOffer& row) noexcept {
+    return row.current || (row.already_in_production
+        && row.admission != sim::galactic::ProductionAdmission::locked
+        && row.capability != sim::galactic::ProductionAdmission::locked);
+}
+
 ProductionChoice production_choice_facts(const sim::galactic::ObservedProductionOffer& row) {
     ProductionChoice choice;
     choice.type_id = row.type; choice.current = row.current; choice.eventual = row.eventual;
     // WGUI-91/170: a queued type does not bypass the independent story-lock gate.
-    choice.already_in_production = !row.current && row.already_in_production
-        && row.admission != sim::galactic::ProductionAdmission::locked
-        && row.capability != sim::galactic::ProductionAdmission::locked;
+    choice.already_in_production = !row.current && production_card_candidate(row);
     choice.build_disabled = row.admission != sim::galactic::ProductionAdmission::allowed;
     choice.space = row.domain == sim::galactic::ProductionDomain::space;
     choice.price = row.price; choice.base_price = row.base_price;
@@ -299,6 +303,13 @@ bool publish_production_queue(PlanetHudFacts& facts, const sim::galactic::Observ
     auto items = production_queue_items(*production, describe);
     facts.space_queue = std::move(items.space);
     facts.ground_queue = std::move(items.ground);
+    return true;
+}
+
+bool PlanetHudView::replace(PlanetHudView next, std::uint64_t& card_revision) {
+    if (*this == next) return false;
+    if (has_choices != next.has_choices || choices != next.choices) ++card_revision;
+    *this = std::move(next);
     return true;
 }
 

@@ -132,13 +132,12 @@ bool GalacticBuildTray::layout_replaced(GalacticMode::State& state) {
 
     find_row_between(state, *grid);
     const auto card = state.planet_info_card_across();
-    const LayoutKey key{state.selected_planet, state.selected_hud.space_tab, ui, state.hud->get_size(), *grid,
+    const LayoutKey key{state.hud_card_revision, state.selected_planet, state.selected_hud.space_tab, ui, state.hud->get_size(), *grid,
         card ? Rect2(card->first, card->second, 0.0F, 0.0F) : Rect2(), true, open_, row_between_.has_value() || row_under_.has_value()};
-    if (shown_key_ && *shown_key_ == key && shown_choices_ == choices && replacing_ && panel_->is_visible()) return true;
+    if (shown_key_ && *shown_key_ == key && replacing_ && panel_->is_visible()) return true;
     auto grouping = group_choices(state, tray::replace_header_gap_share);
     if (!grouping) return false;
     shown_key_ = key;
-    shown_choices_ = choices;
     grid_ = grid;
 
     // GBT-16: the normal width is the mod's bar unless the layout names a narrower one for this mod chain.

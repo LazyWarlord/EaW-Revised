@@ -1269,14 +1269,16 @@ void GalacticMode::State::fill_hud_choices(galactic_view::PlanetHudFacts& facts,
     entries.reserve(rows.size());
     for (const auto& row : rows) {
         ++hud_offer_rows_visited;
-        if (row.player != galaxy->local.player) continue;
+        // WGUI-91/170, GHUD-S90: discard rows neither tab can display before looking up art, sorting or copying strings.
+        // Keep both domains and leave script filtering to the view so either can change under pause.
+        if (row.player != galaxy->local.player || !galactic_view::production_card_candidate(row)) continue;
         auto [type, inserted] = hud_offer_types.try_emplace(row.type);
         if (inserted) {
             const auto name = production_names.find(row.type);
             const auto art = name == production_names.end() ? production_art.end() : production_art.find(name->second);
             if (art != production_art.end()) type->second = HudOfferType{&name->second, &art->second};
         }
-        if (type->second) entries.push_back({&row, type->second->name, type->second->art});
+        if (type->second && type->second->art->build_tab) entries.push_back({&row, type->second->name, type->second->art});
     }
     // Retail's type-manager order within the planet, keeping the published order between equal positions.
     const auto before = [](const auto& a, const auto& b) { return a.art->type_order < b.art->type_order; };
@@ -1863,11 +1865,11 @@ void GalacticMode::State::build_command_bar_advisor(const data::ui::TextDatabase
         additive->set_blend_mode(CanvasItemMaterial::BLEND_MODE_ADD);
         approach_glow->set_material(additive);
         const auto backs = back->list(data::ui::Field::blank_texture_name);
-        const auto frames = back->list(data::ui::Field::icon_alternate_texture_name);
+        const auto frame_textures = back->list(data::ui::Field::icon_alternate_texture_name);
         if (!backs.empty()) approach_back->set_texture(command_texture(backs.front()));
         // CARD-19: the two alternate textures are the edge and the enlarged glow, for either faction.
-        if (!frames.empty()) approach_frame->set_texture(command_texture(frames[0]));
-        if (frames.size() > 1) approach_glow->set_texture(command_texture(frames[1]));
+        if (!frame_textures.empty()) approach_frame->set_texture(command_texture(frame_textures[0]));
+        if (frame_textures.size() > 1) approach_glow->set_texture(command_texture(frame_textures[1]));
         approach_back_width_units = static_cast<float>(back->vec2(data::ui::Field::size).value_or(data::ui::Vec2{}).x);
         const auto offset = back->vec2(data::ui::Field::offset).value_or(data::ui::Vec2{});
         approach_text_offset_units = Vector2(static_cast<float>(offset.x), static_cast<float>(offset.y));
@@ -3005,16 +3007,16 @@ void GalacticMode::State::service_encyclopedia() {
         const auto shown_planet = static_cast<galactic_view::ObjectId>(encyclopedia_timing.shown & ~planet_corruption_flag);
         const auto facts = hud_facts.find(shown_planet);
         if (facts == hud_facts.end() || !battle_text) { encyclopedia_panel->hide(); return; }
-        const auto content = galactic_view::corruption_icon_encyclopedia(facts->second.corruption_type,
+        const auto icon_details = galactic_view::corruption_icon_encyclopedia(facts->second.corruption_type,
             corruption_requirement_icons, corruption_icon_names, corruption_icon_descriptions);
-        if (!content) { encyclopedia_panel->hide(); return; }
+        if (!icon_details) { encyclopedia_panel->hide(); return; }
         if (!encyclopedia_ability || !encyclopedia_corruption || encyclopedia_planet != shown_planet
             || encyclopedia_snapshot != displayed_snapshot || encyclopedia_width != camera.width || encyclopedia_height != camera.height
             || encyclopedia_corruption_type != facts->second.corruption_type) {
             presentation::ui::UnitCardLooks looks;
-            looks.icon = content->icon; looks.name = battle_text(content->name_key);
+            looks.icon = icon_details->icon; looks.name = battle_text(icon_details->name_key);
             looks.icon_scale = 1.0F;
-            if (!content->description_key.empty()) looks.description = battle_text(content->description_key);
+            if (!icon_details->description_key.empty()) looks.description = battle_text(icon_details->description_key);
             const auto placement = command_bar->placement();
             const auto point = presentation::ui::shell_to_screen({encyclopedia_anchor.x, encyclopedia_anchor.y, 0, 0}, placement);
             encyclopedia_panel->update(looks, {}, Vector2(static_cast<float>(point.x), static_cast<float>(point.y)),
@@ -3796,10 +3798,9 @@ void GalacticMode::State::update_command_bar() {
         || hud_command_key->selection != selected_planet || hud_command_key->space_tab != selected_hud.space_tab
         || hud_command_key->economy_revision != hud_economy_revision) {
         ++hud_view_rebuilds;
-        if (auto view = galactic_view::planet_hud_view(selected == hud_facts.end() ? nullptr : &selected->second,
-                production_tabs.space(), queue_buttons[1].size(), queue_buttons[0].size(), &tray_script.hidden()); !(view == selected_hud)) {
-            selected_hud = std::move(view); ++hud_view_revision;
-        }
+        if (selected_hud.replace(galactic_view::planet_hud_view(selected == hud_facts.end() ? nullptr : &selected->second,
+                production_tabs.space(), queue_buttons[1].size(), queue_buttons[0].size(), &tray_script.hidden()),
+                hud_card_revision)) ++hud_view_revision;
         hud_view_fact_revision = hud_fact_rebuilds;
     }
     if (options.hud_verify) {
@@ -4153,11 +4154,11 @@ void GalacticMode::State::service_approach(double delta) {
         // WGUI-68/87/106, WGP-122: the accepted popup also goes to the archive while the galactic mode is active: the
         // cycle line at submission, the message in its own colour, then the separator line.
         if (!tactical && battle_text && displayed_snapshot) {
-            const std::array<std::string, 1> cycle{std::to_string(displayed_snapshot->clock().fiscal_cycle)};
+            const std::array<std::string, 1> cycle_arguments{std::to_string(displayed_snapshot->clock().fiscal_cycle)};
             const auto date_format = battle_text("TEXT_LOG_CYCLE_01");
             const auto separator = battle_text("TEXT_HELP_SEPERATOR");
             galactic_view::archive_submission(advisor_archive,
-                date_format == "TEXT_LOG_CYCLE_01" ? std::string() : galactic_view::expand_notice_text(date_format, cycle),
+                date_format == "TEXT_LOG_CYCLE_01" ? std::string() : galactic_view::expand_notice_text(date_format, cycle_arguments),
                 droid_date_colour.value_or(galactic_view::Rgba{255, 255, 255, 255}),
                 std::string(line.text.utf8().get_data()), line.colour,
                 separator == "TEXT_HELP_SEPERATOR" ? std::string() : separator,
@@ -4186,9 +4187,9 @@ void GalacticMode::State::service_approach(double delta) {
     approach_label->set_modulate(Color(1, 1, 1, alpha));
     approach_label->set_visible(shown);
     if (approach_back != nullptr) {
-        const std::array<std::pair<TextureRect*, Rect2>, 3> layers{{{approach_glow, panel.grow(popup_glow_units * scale)},
+        const std::array<std::pair<TextureRect*, Rect2>, 3> popup_layers{{{approach_glow, panel.grow(popup_glow_units * scale)},
             {approach_frame, panel.grow(popup_edge_units * scale)}, {approach_back, panel}}};
-        for (const auto& [image, box] : layers) {
+        for (const auto& [image, box] : popup_layers) {
             image->set_position(box.position);
             image->set_size(box.size);
             image->set_visible(shown && boxed && image->get_texture().is_valid());

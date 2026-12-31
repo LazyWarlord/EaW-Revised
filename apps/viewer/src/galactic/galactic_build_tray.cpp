@@ -202,7 +202,6 @@ void GalacticBuildTray::hide_all(const bool keep_replaced) {
     omitted_ = 0; groups_shown_ = rows_shown_ = entries_shown_ = 0;
     shown_key_.reset();
     handle_key_.reset();
-    handle_choices_.clear();
     bar_.reset();
 }
 
@@ -804,11 +803,10 @@ void GalacticBuildTray::layout_tray(GalacticMode::State& state, const Rect2& bar
     const float ui = static_cast<float>(state.command_bar->placement().scale);
 
     // Nothing changed since the last layout: the controls already show it.
-    const LayoutKey key{state.selected_planet, state.selected_hud.space_tab, ui, state.hud->get_size(), bar, handle_rect_,
-        false, true};
-    if (shown_key_ && *shown_key_ == key && shown_choices_ == choices && panel_->is_visible()) return;
+    const LayoutKey key{state.hud_card_revision, state.selected_planet, state.selected_hud.space_tab, ui,
+        state.hud->get_size(), bar, handle_rect_, false, true};
+    if (shown_key_ && *shown_key_ == key && panel_->is_visible()) return;
     shown_key_ = key;
-    shown_choices_ = choices;
 
     // The add-on tray keeps three quarters of a header's height above each headed row (GBT-06).
     auto grouping = group_choices(state, 0.75F);
@@ -936,14 +934,13 @@ void GalacticBuildTray::update(GalacticMode::State& state) {
 
     // The handle (its count, art, text and place) and the bar box change only with this key and the choice list:
     // an unchanged frame does no slot mapping, text lookup or docking.
-    const HandleKey key{state.selected_planet, state.selected_hud.space_tab,
+    const HandleKey key{state.hud_card_revision, state.selected_planet, state.selected_hud.space_tab,
         static_cast<float>(state.command_bar->placement().scale), state.hud->get_size(), state.choice_buttons.size(), replace,
         empty};
-    if (!handle_key_ || *handle_key_ != key || handle_choices_ != choices) {
+    if (!handle_key_ || *handle_key_ != key) {
         // The replaced bar stays up across a new planet, tab or price: only its contents are laid out again.
         hide_all(replace);
         handle_key_ = key;
-        handle_choices_ = choices;
         const auto slots = viewer::galactic::production_choice_slots(choices, state.choice_buttons.size());
         omitted_ = tray::omitted_by_bar(choices.size(), slots);
         // GBT-02 (owner, 2026-11-19): the handle is there for every planet with build choices, whether or not the bar

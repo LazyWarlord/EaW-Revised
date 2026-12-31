@@ -278,6 +278,8 @@ struct ProductionChoice final {
 
 // WGUI-170: consume the observer's capability and purchase permission separately.
 [[nodiscard]] ProductionChoice production_choice_facts(const sim::galactic::ObservedProductionOffer& row);
+// WGUI-91/170: a card on either tab, including a queued type still visible while unavailable.
+[[nodiscard]] bool production_card_candidate(const sim::galactic::ObservedProductionOffer& row) noexcept;
 
 // #7177 / WGSI-8/9: a named hero the hover tooltip of the planet's hero icons may list (the observer's admitted heroes).
 struct PlanetHeroTip final {
@@ -429,6 +431,8 @@ struct PlanetHudView final {
     // The planet offered at least one card before the script filter (docs/ui/tray-lua-api.md): a filter that hides
     // everything keeps the tray's handle.
     bool has_choices{};
+    // The tray uses only the cards. A queue countdown or income change can refresh the bar without relaying out the tray.
+    bool replace(PlanetHudView next, std::uint64_t& card_revision);
     friend bool operator==(const PlanetHudView&, const PlanetHudView&) = default;
 };
 
