@@ -159,7 +159,7 @@ struct PlannedIntent {
 // The Despawn calls among a slice's script commands, in call order: each removes its object from the world, journalled as a story
 // script's Despawn is. A target that is gone by then, or is not an object of the galaxy a script may remove (a planet), is
 // skipped. Call it after the slice's intents. A Despawn before a Spawn_Unit in one script call therefore takes effect after it,
-// on the same tick.
-[[nodiscard]] core::Result<void> apply_script_despawns(sim::galactic::GalacticSession&, std::span<const authoritative::ScriptCommand> commands);
+// on the same tick. Consume handled calls, including no-ops, leaving only commands for the next tick's order translator.
+[[nodiscard]] core::Result<void> apply_script_despawns(sim::galactic::GalacticSession&, std::vector<authoritative::ScriptCommand>& commands);
 
 } // namespace eawr::script::foc::galactic_ai

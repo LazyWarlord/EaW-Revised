@@ -2006,7 +2006,10 @@ end
             despawn.arguments = {auth::Value::number(ga::Number(1)), auth::Value{auth::Handle{foc::handle_game_object, old_unit}}};
             auto planet = despawn; planet.arguments[1] = auth::Value{auth::Handle{foc::handle_game_object, 2}};
             // The second call for the same unit and one for a planet change nothing.
-            std::vector<auth::ScriptCommand> commands{despawn, despawn, planet};
+            auto first = despawn; first.verb = "first";
+            auto malformed = despawn; malformed.arguments.pop_back();
+            auto last = despawn; last.verb = "last";
+            std::vector<auth::ScriptCommand> commands{first, despawn, malformed, despawn, planet, last};
             expect(outbox.add_commands(commands), "the slice keeps the script's commands");
             take(barrier->begin_tail());
             take(barrier->discard());
@@ -2024,6 +2027,9 @@ end
                     force->force = std::make_shared<const Shadow::Force>(Shadow::Force{force->force->request, {}});
             take(ga::commit_ordered_intents(world, std::move(slice.intents), executor, options));
             take(ga::apply_script_despawns(world, slice.commands));
+            expect(slice.commands.size() == 3 && slice.commands[0].verb == "first"
+                && slice.commands[1].verb == foc::verb_despawn && slice.commands[1].arguments.size() == 1
+                && slice.commands[2].verb == "last", "only handled despawns leave the routing queue, preserving order");
         }
         expect(unit && world.snapshot()->current_type(unit->id), "the world holds the unit under the identity the script got");
         expect(told == std::vector<gc::TypeId>{1}, "RGC-91 the story hears of the unit once");
@@ -2183,6 +2189,7 @@ end
         for (auto& slice : outbox.take_due(1000)) {
             take(ga::commit_ordered_intents(world, std::move(slice.intents), executor, options));
             take(ga::apply_script_despawns(world, slice.commands));
+            expect(slice.commands.empty(), "the plan's Despawn never reaches the next tick's order translator");
         }
         expect(unit && world.snapshot()->current_type(unit->id), "the world holds the new unit");
         expect(!world.snapshot()->current_type(old_unit), "the old unit left the world");

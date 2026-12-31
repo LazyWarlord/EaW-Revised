@@ -385,16 +385,23 @@ core::Result<IntentCommitReport> commit_ordered_intents(sim::galactic::GalacticS
     return Report::success(std::move(report));
 }
 
-core::Result<void> apply_script_despawns(sim::galactic::GalacticSession& session, const std::span<const authoritative::ScriptCommand> commands) {
+core::Result<void> apply_script_despawns(sim::galactic::GalacticSession& session, std::vector<authoritative::ScriptCommand>& commands) {
+    const auto target = [](const authoritative::ScriptCommand& command) -> const authoritative::Handle* {
+        if (command.verb != verb_despawn || command.arguments.size() != 2) return nullptr;
+        const auto* object = std::get_if<authoritative::Handle>(&command.arguments[1].data);
+        return object && object->kind == handle_game_object ? object : nullptr;
+    };
     for (const auto& command : commands) {
-        if (command.verb != verb_despawn) continue;
-        const auto* object = command.arguments.size() == 2 ? std::get_if<authoritative::Handle>(&command.arguments[1].data) : nullptr;
-        if (!object || object->kind != handle_game_object) continue;
+        const auto* object = target(command);
+        if (!object) continue;
         const auto snapshot = session.snapshot(); // an earlier Despawn may have taken this object with its container
         if (!snapshot->current_type(object->id)
             || std::ranges::any_of(snapshot->planets(), [&](const auto& planet) { return planet.id == object->id; })) continue;
         if (auto gone = session.despawn_script_object(object->id); !gone) return gone;
     }
+    // The AI slice owns these removals (galactic-lua-api.md, RGC-176..178). Releasing one as a second order
+    // would report a missing translator after the effect was already journalled. Preserve malformed calls for diagnosis.
+    std::erase_if(commands, [&](const auto& command) { return target(command) != nullptr; });
     return core::Result<void>::success();
 }
 
