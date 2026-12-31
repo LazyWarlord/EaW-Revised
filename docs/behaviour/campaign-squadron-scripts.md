@@ -31,8 +31,10 @@ existing same-module scan.
 To choose a regional loadout an object thread can ask its retained campaign
 parent one or more questions. Suspend before touching the parent. In the same
 turn's ordered round, run the normal `Evaluate_In_Galactic_Context` binding with
-the original player and equation. Missing parent data still yields no value.
-Calls that cannot suspend retain the object-turn guard. See WGA-80 and SOS-48.
+the original player and equation. A battle without a parent galaxy answers
+immediately with a warning. In a campaign, a refused query ends the script
+under SOS-48. Calls that cannot suspend retain the object-turn guard.
+See WGA-80 and SOS-48.
 
 Test two queries followed by a same-turn action. A protected call must never
 reach the parent or commit the action.
@@ -40,12 +42,13 @@ reach the parent or commit the action.
 ## CSQ-03. A human carrier's own bay
 
 Some scripts test their own fighter bay before scheduling launches. In a campaign
-space battle, an object owned by a human without AI can evaluate a defined
+space battle, an object owned by a human without an AI controller or profile can evaluate a defined
 equation whose sole lookup reads the object's own fighter bay health. The
 equation must use a constant bay type and no random operation. The completed
 view and the usual PE-38 evaluator supply the health. This limited exception to
 SOS-48 requires neither a tactical AI controller nor an AI target registration.
-It creates no AI, orders or craft. The script still decides whether to launch.
+It creates no AI, orders or craft. A human with an AI profile uses the normal
+SOS-48 evaluation path. The script still decides whether to launch.
 
 Test identical equations on a ship with a bay and one without. Check that a
 different no-AI query and a query about the other ship still end their scripts.
