@@ -1387,11 +1387,12 @@ void object_turn_human_enemy() {
             // The first question comes after the objects changed hands and, in the loaded battle, after the load: 1200 credits for
             // the enemy with 25000 credits (player 1), 1100 for the one with 12500 (player 3).
             const auto question = asking_script("EvaluatePerception('EnemyEq', owner)", 8, 12500);
-            battle.add(10, 2, question);
+            // Tactical setup requires strictly increasing unit IDs, including across a reload.
             if (start == Start::attacker_without || start == Start::attacker_with) battle.add(5, 1, idle);
             if (start == Start::attacker_with) battle.add(6, 3, idle);
             if (start == Start::attacker_later) battle.add(6, 1, handed_to("HUTTS")); // player 1 keeps nothing, player 3 gets its first
             if (start == Start::nobody) battle.add(6, 2, handed_to("EMPIRE")); // player 1 gets its first
+            battle.add(10, 2, question);
             const auto outcome = run_context_battle(battle, workers, reload ? std::optional{6U} : std::nullopt);
             if (!outcome) continue;
             const auto paid = [&](const std::size_t player, const std::int64_t expected, const char* rule) {
